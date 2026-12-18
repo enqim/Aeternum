@@ -11,6 +11,7 @@ local _, ns = ...
 --   RBHAVE|maxTs                (WHISPER) Antwort: ich habe Neueres
 --   RBSYNC|sinceTs              (WHISPER) bitte alles seit sinceTs schicken
 --   RBREQ|1                     (GUILD) falls noch gar nichts vorhanden ist
+--   RBM|eintrag~eintrag...      von Spielern hinzugefügte Rezepte (id36^beruf^s|i^name^von), je Rezept nur einmal
 
 ns.RecipeBook = ns.RecipeBook or {}
 local RB = ns.RecipeBook
@@ -24,6 +25,7 @@ local FUTURE_TS_TOLERANCE = 300
 local BROADCAST_DELAY = 5
 local REQ_COOLDOWN = 60
 local MAX_SYNC_RECORDS = 25
+local MAX_CUSTOM = 3000 -- Obergrenze der zusätzlichen Rezepte in der gemeinsamen Datenbank
 
 local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -106,8 +108,6 @@ function RB:GetCrafters(id)
     return list
 end
 
-local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering" }
-
 -- Anzahl der Rezepte einer Kategorie (Beruf), die ein Spieler kann.
 function RB:CountKnownIn(name, category)
     local rec = Store()[name]
@@ -122,37 +122,6 @@ function RB:CountKnownIn(name, category)
         end
     end
     return n
-end
-
--- Gesamtanzahl der Rezepte über alle Berufe, die ein Spieler kann (sowie der Beruf mit den meisten Rezepten).
-function RB:CountKnownAll(name)
-    local rec = Store()[name]
-    if type(rec) ~= "table" or type(rec.ids) ~= "table" or next(rec.ids) == nil or type(ns.Recipes) ~= "table" then
-        return 0, nil
-    end
-    local total = 0
-    local bestCat, bestCount = nil, 0
-    local seen = {}
-    for _, key in ipairs(PROFESSION_KEYS) do
-        local section = ns.Recipes[key]
-        if type(section) == "table" then
-            local catCount = 0
-            for id in pairs(section) do
-                if type(id) == "number" and rec.ids[id] then
-                    catCount = catCount + 1
-                    if not seen[id] then
-                        seen[id] = true
-                        total = total + 1
-                    end
-                end
-            end
-            if catCount > bestCount then
-                bestCount = catCount
-                bestCat = key
-            end
-        end
-    end
-    return total, bestCat
 end
 
 function RB:CountKnownByMe(ids)
@@ -170,6 +139,8 @@ end
 
 -- Beruf-Prüfung: Markieren darf nur, wer den Beruf selbst hat (laut Berufsliste des eigenen Charakters,
 -- die ns.Professions in AeternumDB.craftCache pflegt).
+local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering", "cooking" }
+
 local function CategoryOf(id)
     if type(ns.Recipes) == "table" then
         for _, key in ipairs(PROFESSION_KEYS) do
@@ -180,6 +151,19 @@ local function CategoryOf(id)
         end
     end
     return nil
+end
+
+-- Alle bekannten Rezepte eines Spielers über alle Berufe: Summe und der Beruf mit den meisten Rezepten
+function RB:CountKnownAll(name)
+    local total, bestKey, bestCount = 0, nil, 0
+    for _, key in ipairs(PROFESSION_KEYS) do
+        local n = self:CountKnownIn(name, key)
+        total = total + n
+        if n > bestCount then
+            bestKey, bestCount = key, n
+        end
+    end
+    return total, bestKey
 end
 
 function RB:HasProfession(key)
@@ -204,6 +188,120 @@ end
 function RB:CanMark(id)
     local key = CategoryOf(id)
     return key ~= nil and self:HasProfession(key)
+end
+
+-- ---------------------------------------------------------------------------
+-- Zusätzliche Rezepte (von Spielern hinzugefügt)
+--
+-- Die fest hinterlegten Rezepte (lua\Recipes.lua) bleiben unverändert. Fehlt ein Rezept, kann ein Spieler
+-- mit dem passenden Beruf es hinzufügen. Es steht danach genau einmal in AeternumDB.recipeCustom (Schlüssel =
+-- ID) und wird zur Laufzeit in ns.Recipes[beruf] eingehängt, damit alles andere unverändert damit arbeitet.
+-- Welche Rezepte ein Spieler kann, steht wie bisher in seinem Eintrag (ids).
+
+local PROF_SET = {}
+for _, key in ipairs(PROFESSION_KEYS) do
+    PROF_SET[key] = true
+end
+local KIND_CODE = { spell = "s", item = "i" }
+local CODE_KIND = { s = "spell", i = "item" }
+
+local function CustomStore()
+    if type(AeternumDB) ~= "table" then
+        AeternumDB = {}
+    end
+    if type(AeternumDB.recipeCustom) ~= "table" then
+        AeternumDB.recipeCustom = {}
+    end
+    return AeternumDB.recipeCustom
+end
+
+local function CleanName(name)
+    if type(name) ~= "string" then
+        return nil
+    end
+    name = name:gsub("[|~%^%c]", "")
+    name = name:gsub("^%s+", "")
+    name = name:gsub("%s+$", "")
+    if name == "" or #name > 80 then
+        return nil
+    end
+    return name
+end
+
+local function CountCustom()
+    local n = 0
+    for _ in pairs(CustomStore()) do
+        n = n + 1
+    end
+    return n
+end
+
+-- Fügt ein Rezept hinzu. Rückgabe: "new", "exists", "conflict" (gleiche ID, andere Art) oder "invalid"/"full";
+-- bei "exists"/"conflict" als zweiter Wert der Beruf, in dem die ID schon steht.
+function RB:AddCustom(id, cat, kind, name, by)
+    id = tonumber(id)
+    name = CleanName(name)
+    if not id or id ~= math.floor(id) or id < 1 or id > MAX_ID_VALUE or not name
+        or not PROF_SET[cat] or not CODE_KIND[KIND_CODE[kind] or ""] then
+        return "invalid"
+    end
+    if type(ns.NPCEnchants) == "table" and ns.NPCEnchants[id] then
+        return "exists", "npc" -- fest hinterlegt (NPC-Liste): hat Vorrang
+    end
+    local have = CategoryOf(id)
+    if have then
+        local entry = ns.Recipes[have][id]
+        if (entry.kind or "spell") ~= kind then
+            return "conflict", have
+        end
+        return "exists", have
+    end
+    if CountCustom() >= MAX_CUSTOM then
+        return "full"
+    end
+    CustomStore()[id] = { cat = cat, kind = kind, name = name, by = type(by) == "string" and by or "", t = Now() }
+    if type(ns.Recipes) ~= "table" then
+        ns.Recipes = {}
+    end
+    if type(ns.Recipes[cat]) ~= "table" then
+        ns.Recipes[cat] = {}
+    end
+    ns.Recipes[cat][id] = { nameDE = name, kind = kind, custom = true }
+    return "new"
+end
+
+-- Gespeicherte zusätzliche Rezepte in ns.Recipes einhängen (beim Start)
+local function InjectCustom()
+    local store = CustomStore()
+    -- Fest hinterlegte Rezepte haben immer Vorrang: wurde eine ID inzwischen fest aufgenommen,
+    -- fliegt der Spieler-Eintrag aus der Datenbank (und wird nicht mehr verteilt).
+    for id in pairs(store) do
+        local static = type(ns.NPCEnchants) == "table" and ns.NPCEnchants[id] ~= nil
+        if not static and type(ns.Recipes) == "table" then
+            for _, key in ipairs(PROFESSION_KEYS) do
+                local sec = ns.Recipes[key]
+                if type(sec) == "table" and type(sec[id]) == "table" and not sec[id].custom then
+                    static = true
+                    break
+                end
+            end
+        end
+        if static then
+            store[id] = nil
+        end
+    end
+    for id, e in pairs(store) do
+        if type(id) == "number" and type(e) == "table" and not CategoryOf(id)
+            and PROF_SET[e.cat] and CODE_KIND[KIND_CODE[e.kind] or ""] and CleanName(e.name) then
+            if type(ns.Recipes) ~= "table" then
+                ns.Recipes = {}
+            end
+            if type(ns.Recipes[e.cat]) ~= "table" then
+                ns.Recipes[e.cat] = {}
+            end
+            ns.Recipes[e.cat][id] = { nameDE = e.name, kind = e.kind, custom = true }
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -258,6 +356,51 @@ local function SendRecord(name, rec, channel, target)
     for _, message in ipairs(messages) do
         ns.Sync:Enqueue(message, channel, target)
     end
+end
+
+-- Zusätzliche Rezepte (Liste von IDs) verschicken, so viele je Nachricht wie passen
+local function SendMeta(ids, channel, target)
+    if not ns.Sync or type(ids) ~= "table" or #ids == 0 then
+        return
+    end
+    local store = CustomStore()
+    local budget = MAX_MESSAGE_BYTES - 5 -- "RBM|"
+    local current = ""
+    for _, id in ipairs(ids) do
+        local e = store[id]
+        if type(e) == "table" and CODE_KIND[KIND_CODE[e.kind] or ""] then
+            local piece = table.concat({ ToBase36(id), e.cat, KIND_CODE[e.kind], e.name, e.by or "" }, "^")
+            if #piece <= budget then
+                if current ~= "" and #current + 1 + #piece > budget then
+                    ns.Sync:Enqueue("RBM|" .. current, channel, target)
+                    current = piece
+                elseif current == "" then
+                    current = piece
+                else
+                    current = current .. "~" .. piece
+                end
+            end
+        end
+    end
+    if current ~= "" then
+        ns.Sync:Enqueue("RBM|" .. current, channel, target)
+    end
+end
+
+-- Zusätzliche Rezepte, die in den Rezeptlisten (ids) vorkommen, einmal je ID
+local function CustomIdsIn(records)
+    local store = CustomStore()
+    local set = {}
+    for _, rec in ipairs(records) do
+        if type(rec) == "table" and type(rec.ids) == "table" then
+            for id in pairs(rec.ids) do
+                if store[id] then
+                    set[id] = true
+                end
+            end
+        end
+    end
+    return SortedIds(set)
 end
 
 local broadcastPending = false
@@ -459,6 +602,14 @@ local function HandleRbSync(parts, channel, _, sender)
         end
         return a.name < b.name
     end)
+    local picked = {}
+    for i, item in ipairs(outgoing) do
+        if i > MAX_SYNC_RECORDS then
+            break
+        end
+        picked[#picked + 1] = item.rec
+    end
+    SendMeta(CustomIdsIn(picked), "WHISPER", sender)
     for i, item in ipairs(outgoing) do
         if i > MAX_SYNC_RECORDS then
             break
@@ -477,10 +628,45 @@ local function HandleRbReq(_, _, shortSender, sender)
         local own = OwnName()
         local rec = own ~= "" and Store()[own] or nil
         if type(rec) == "table" then
+            SendMeta(CustomIdsIn({ rec }), "WHISPER", sender)
             SendRecord(own, rec, "WHISPER", sender)
         end
     end)
 end
+
+-- Empfang zusätzlicher Rezepte: je ID nur einmal, vorhandene werden nicht überschrieben
+local function HandleRbm(parts, channel, shortSender)
+    local body = parts[2]
+    if type(body) ~= "string" or body == "" then
+        return
+    end
+    local sender = ns:ResolveGuildMemberName(shortSender) or shortSender
+    local added = false
+    local count = 0
+    for entry in body:gmatch("[^~]+") do
+        count = count + 1
+        if count > 12 then
+            break
+        end
+        local idToken, cat, kindCode, name, by = entry:match("^([0-9a-z]+)%^(%a+)%^(%a)%^([^%^]+)%^?([^%^]*)$")
+        local id = idToken and #idToken <= 6 and tonumber(idToken, 36) or nil
+        local kind = kindCode and CODE_KIND[kindCode] or nil
+        if id and kind then
+            if channel ~= "WHISPER" then
+                by = sender -- öffentliche Meldung: der Absender hat das Rezept hinzugefügt
+            end
+            if RB:AddCustom(id, cat, kind, name, by) == "new" then
+                added = true
+            end
+        end
+    end
+    if added then
+        ns:NotifySyncUpdated()
+    end
+end
+
+RB.SendMeta = SendMeta
+RB.HandleMeta = HandleRbm
 
 function RB:Init()
     if self.initialized then
@@ -488,7 +674,9 @@ function RB:Init()
     end
     self.initialized = true
     Store()
+    InjectCustom()
 
+    ns.Sync:RegisterHandler("RBM", HandleRbm)
     ns.Sync:RegisterHandler("RBK", HandleRbk)
     ns.Sync:RegisterHandler("RBHELLO", HandleRbHello)
     ns.Sync:RegisterHandler("RBHAVE", HandleRbHave)
@@ -532,6 +720,7 @@ local CATEGORIES = {
     { key = "alchemy",        label = "Alchemie" },
     { key = "tailoring",      label = "Schneiderei" },
     { key = "engineering",    label = "Ingenieurskunst" },
+    { key = "cooking",        label = "Kochkunst" },
     { key = "npc",            label = "NPC", icon = "Interface\\Icons\\INV_Misc_Note_01" },
 }
 
@@ -547,6 +736,7 @@ local searchQuery = ""
 local onlyMine = false
 local crafterFilter = nil
 local showAllBtn, headerCrafters, headerZone, headerRowFrame, headerProf
+local hintLine, addBar, linkBox
 
 local function IconFor(id, kind)
     local icon
@@ -666,6 +856,14 @@ local function StyleFlat(btn, active)
     end
 end
 
+-- Aktions-Button (kein Umschalter): heller Hintergrund, kräftige Unterkante, helle Schrift
+local function StyleAction(btn)
+    btn.bg:SetVertexColor(0.25, 0.31, 0.26, 1)
+    btn.bottomBorder:SetHeight(2)
+    btn.bottomBorder:SetVertexColor(0.66, 0.70, 0.58, 1)
+    btn.label:SetTextColor(0.96, 0.90, 0.60)
+end
+
 local function MakeFlatButton(parent, text, width)
     local btn = CreateFrame("Button", nil, parent)
     btn:SetSize(width, 24)
@@ -712,6 +910,18 @@ local function MakeFlatButton(parent, text, width)
 end
 
 -- Liste der Rezepte der gewählten Kategorie (gefiltert, nach Namen sortiert).
+-- Kleinschreibung je Rezeptname nur einmal berechnen (die Liste wird oft neu aufgebaut)
+local lowerCache = {}
+local function LowerName(id, name)
+    local c = lowerCache[id]
+    if c and c.name == name then
+        return c.lower
+    end
+    local lower = ns:LowerUTF8(name)
+    lowerCache[id] = { name = name, lower = lower }
+    return lower
+end
+
 local function BuildEntries()
     -- Quellen: gewählter Beruf, NPC oder bei "Alle Berufe" alle Berufe (ohne NPC)
     local sources = {}
@@ -732,7 +942,7 @@ local function BuildEntries()
             for id, entry in pairs(src.section) do
                 if type(id) == "number" and type(entry) == "table" then
                     local name = entry.nameDE or tostring(id)
-                    local item = { id = id, cat = src.key, name = name, kind = entry.kind or "spell", formula = entry.formula, cooldown = entry.cooldown, npc = entry.npc, zone = entry.zone, lower = ns:LowerUTF8(name) }
+                    local item = { id = id, cat = src.key, name = name, kind = entry.kind or "spell", formula = entry.formula, cooldown = entry.cooldown, npc = entry.npc, zone = entry.zone, lower = LowerName(id, name) }
                     all[#all + 1] = item
                     local matches = (q == "") or item.lower:find(q, 1, true) ~= nil
                     if matches and crafterFilter and not RB:IsKnown(crafterFilter, id) then
@@ -969,24 +1179,27 @@ RefreshList = function()
     local all, list = BuildEntries()
     local hasProf = RB:HasProfessionIn(selectedCategory)
     shownList = list
-    local markableCount = 0
-    local allMarked = true
+    local allMarked = #list > 0
     for _, item in ipairs(list) do
         -- nur Rezepte zählen, die man markieren kann (bei "Alle Berufe" fehlen evtl. Berufe)
-        if RB:CanMark(item.id) then
-            markableCount = markableCount + 1
-            if not RB:IsKnownByMe(item.id) then
-                allMarked = false
-                break
-            end
+        if not RB:IsKnownByMe(item.id) and RB:CanMark(item.id) then
+            allMarked = false
+            break
         end
     end
-    allMarked = markableCount > 0 and allMarked
     if not hasProf then
         manageMode = false
     end
     manageBtn:SetAlpha(hasProf and 1 or 0.4)
     StyleFlat(manageBtn, manageMode)
+    -- Im Verwalten-Modus: Rezepte hinzufügen (Import / Link) statt der Hinweiszeile
+    local showAdd = manageMode and hasProf
+    if addBar then
+        addBar:SetShown(showAdd and true or false)
+    end
+    if hintLine then
+        hintLine:SetShown(not showAdd)
+    end
     headerAllMarked = allMarked
     headerCheck:SetShown(manageMode)
     headerCheckMark:SetShown(manageMode and allMarked)
@@ -1047,9 +1260,7 @@ RefreshList = function()
             row.name:SetTextColor(0.87, 0.89, 0.83)
             row.iconBorder:SetVertexColor(0.29, 0.33, 0.31, 1)
         end
-        local canMark = RB:CanMark(item.id)
         row.check:SetShown(manageMode)
-        row.check:SetAlpha(canMark and 1 or 0.25)
         row.checkMark:SetShown(manageMode and known)
         row.knownTex:SetShown(known and not manageMode)
         row.iconBorder:ClearAllPoints()
@@ -1111,12 +1322,417 @@ RefreshList = function()
     end
 end
 
+-- ---------------------------------------------------------------------------
+-- Rezepte hinzufügen (Berufefenster-Import und Rezeptlink)
+
+local PROF_BY_NAME = {
+    ["Alchemie"] = "alchemy", ["Alchemy"] = "alchemy",
+    ["Schmiedekunst"] = "blacksmithing", ["Blacksmithing"] = "blacksmithing",
+    ["Verzauberkunst"] = "enchanting", ["Enchanting"] = "enchanting",
+    ["Ingenieurskunst"] = "engineering", ["Engineering"] = "engineering",
+    ["Lederverarbeitung"] = "leatherworking", ["Leatherworking"] = "leatherworking",
+    ["Schneiderei"] = "tailoring", ["Tailoring"] = "tailoring",
+    ["Kochkunst"] = "cooking", ["Kochen"] = "cooking", ["Cooking"] = "cooking",
+}
+
+local function Msg(text)
+    print("|cffa8b394Aeternum|r: " .. text)
+end
+
+local function ProfLabel(key)
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.key == key then
+            return cat.label
+        end
+    end
+    return tostring(key)
+end
+
+-- Rezeptlink -> id, Art ("spell"/"item"), Name; nil wenn es kein Rezept-/Gegenstandslink ist
+local function ParseRecipeLink(link)
+    if type(link) ~= "string" then
+        return nil
+    end
+    local linkType, idText = link:match("|H(%a+):(%d+)")
+    local id = tonumber(idText)
+    local name = link:match("|h%[(.-)%]|h")
+    if not id or id < 1 then
+        return nil
+    end
+    if linkType == "item" then
+        return id, "item", name
+    elseif linkType == "enchant" or linkType == "spell" then
+        return id, "spell", name
+    end
+    return nil
+end
+
+local function SpellName(id, fallback)
+    if type(GetSpellInfo) == "function" then
+        local ok, name = pcall(GetSpellInfo, id)
+        if ok and type(name) == "string" and name ~= "" then
+            return name
+        end
+    end
+    return fallback
+end
+
+local function FrameShown(name)
+    local f = _G[name]
+    return type(f) == "table" and type(f.IsShown) == "function" and f:IsShown()
+end
+
+-- Merkt sich, ob ein Berufefenster offen ist (Ereignisse), zusätzlich zur Sichtbarkeit der Standardfenster
+local windowOpen = { trade = false, craft = false }
+do
+    local f = CreateFrame("Frame")
+    local map = {
+        TRADE_SKILL_SHOW = { "trade", true }, TRADE_SKILL_CLOSE = { "trade", false },
+        CRAFT_SHOW = { "craft", true }, CRAFT_CLOSE = { "craft", false },
+    }
+    for event in pairs(map) do
+        pcall(f.RegisterEvent, f, event)
+    end
+    f:SetScript("OnEvent", function(_, event)
+        local m = map[event]
+        if m then
+            windowOpen[m[1]] = m[2]
+        end
+    end)
+end
+
+local function IsOtherTradeSkill()
+    if type(IsTradeSkillLinked) == "function" and IsTradeSkillLinked() then
+        return true
+    end
+    if type(C_TradeSkillUI) == "table" then
+        local t = C_TradeSkillUI
+        if type(t.IsTradeSkillLinked) == "function" and t.IsTradeSkillLinked() then
+            return true
+        end
+        if type(t.IsTradeSkillGuild) == "function" and t.IsTradeSkillGuild() then
+            return true
+        end
+    end
+    return false
+end
+
+local function ProfKeyFrom(candidates)
+    for _, name in ipairs(candidates) do
+        if type(name) == "string" and PROF_BY_NAME[name] then
+            return PROF_BY_NAME[name], name
+        end
+    end
+    return nil, candidates[1]
+end
+
+local function Fetcher(getLink, getItemLink, getName, isHeader)
+    return function(i)
+        local name, a, b = getName(i)
+        if name and not isHeader(a, b) then
+            local id, kind, linkName
+            if getItemLink then
+                id, kind, linkName = ParseRecipeLink(getItemLink(i))
+            end
+            if not id and getLink then
+                id, kind, linkName = ParseRecipeLink(getLink(i))
+            end
+            if id then
+                return { id = id, kind = kind, name = kind == "spell" and SpellName(id, linkName or name) or (linkName or name) }
+            end
+        end
+        return nil
+    end
+end
+
+local function HeaderType(t)
+    return t == "header" or t == "subheader"
+end
+
+-- Berufefenster lesen. Rückgabe: Beruf, Anzahl Zeilen, fetch(i) -> {id, kind, name} oder nil (Kopfzeile/ungültig);
+-- bei Fehler nil, nil, Fehlertext. Gelesen wird zeilenweise in kleinen Häppchen (siehe ImportFromWindow).
+local function ReadProfessionWindow()
+    local diag = {}
+    -- 1) klassisches Handwerksfenster (TradeSkill)
+    local tradeOpen = windowOpen.trade or FrameShown("TradeSkillFrame")
+    diag[#diag + 1] = "trade=" .. tostring(tradeOpen and true or false)
+    if tradeOpen and type(GetNumTradeSkills) == "function" and type(GetTradeSkillInfo) == "function" then
+        if IsOtherTradeSkill() then
+            return nil, nil, "Das ist das Berufefenster eines anderen Spielers. Öffne dein eigenes."
+        end
+        local lineName = type(GetTradeSkillLine) == "function" and GetTradeSkillLine() or nil
+        local key = ProfKeyFrom({ lineName })
+        if not key then
+            return nil, nil, "Dieser Beruf hat keine Rezepte im Rezeptbuch (" .. tostring(lineName) .. ")."
+        end
+        if type(ExpandTradeSkillSubClass) == "function" then
+            pcall(ExpandTradeSkillSubClass, 0)
+        end
+        local count = GetNumTradeSkills() or 0
+        return key, count, Fetcher(GetTradeSkillRecipeLink, GetTradeSkillItemLink, function(i)
+            local name, t = GetTradeSkillInfo(i)
+            return name, t
+        end, HeaderType)
+    end
+    -- 2) altes Verzauberkunst-Fenster (Craft)
+    local craftOpen = windowOpen.craft or FrameShown("CraftFrame")
+    diag[#diag + 1] = "craft=" .. tostring(craftOpen and true or false)
+    if craftOpen and type(GetNumCrafts) == "function" and type(GetCraftInfo) == "function" then
+        local lineName = type(GetCraftDisplaySkillLine) == "function" and GetCraftDisplaySkillLine() or nil
+        local key = ProfKeyFrom({ lineName })
+        if not key then
+            return nil, nil, "Dieses Fenster hat keine Rezepte im Rezeptbuch (" .. tostring(lineName) .. ")."
+        end
+        if type(ExpandCraftSkillLine) == "function" then
+            pcall(ExpandCraftSkillLine, 0)
+        end
+        return key, GetNumCrafts() or 0, Fetcher(nil, GetCraftItemLink, function(i)
+            local name, _, t = GetCraftInfo(i)
+            return name, t
+        end, HeaderType)
+    end
+    -- 3) neues Berufefenster (C_TradeSkillUI)
+    local ui = type(C_TradeSkillUI) == "table" and C_TradeSkillUI or nil
+    diag[#diag + 1] = "ui=" .. tostring(ui ~= nil)
+    if ui and type(ui.GetAllRecipeIDs) == "function" then
+        local okIds, ids = pcall(ui.GetAllRecipeIDs)
+        local n = okIds and type(ids) == "table" and #ids or 0
+        diag[#diag + 1] = "recipes=" .. n
+        if n > 0 then
+            if IsOtherTradeSkill() then
+                return nil, nil, "Das ist das Berufefenster eines anderen Spielers. Öffne dein eigenes."
+            end
+            local names = {}
+            if type(ui.GetBaseProfessionInfo) == "function" then
+                local ok, info = pcall(ui.GetBaseProfessionInfo)
+                if ok and type(info) == "table" then
+                    names[#names + 1] = info.professionName
+                    names[#names + 1] = info.parentProfessionName
+                end
+            end
+            if type(ui.GetTradeSkillLine) == "function" then
+                local ok, a, b = pcall(ui.GetTradeSkillLine)
+                if ok then
+                    names[#names + 1] = b
+                    names[#names + 1] = a
+                end
+            end
+            if type(GetTradeSkillLine) == "function" then
+                names[#names + 1] = GetTradeSkillLine()
+            end
+            local key, shown = ProfKeyFrom(names)
+            if not key then
+                return nil, nil, "Dieser Beruf hat keine Rezepte im Rezeptbuch (" .. tostring(shown) .. ")."
+            end
+            return key, n, function(i)
+                local id = ids[i]
+                if type(id) ~= "number" then
+                    return nil
+                end
+                local name, learned
+                if type(ui.GetRecipeInfo) == "function" then
+                    local ok, info = pcall(ui.GetRecipeInfo, id)
+                    if ok and type(info) == "table" then
+                        name = info.name
+                        learned = info.learned
+                    end
+                end
+                -- Nur gelernte Rezepte: ist das nicht sicher feststellbar, wird das Rezept nicht übernommen
+                if learned ~= true then
+                    return { unlearned = true }
+                end
+                return { id = id, kind = "spell", name = SpellName(id, name) or name }
+            end
+        end
+    end
+    return nil, nil, "Berufefenster nicht erkannt (" .. table.concat(diag, ", ") .. "). Öffne es und klicke erneut."
+end
+
+local function WarnTooMany()
+    local own = Store()[OwnName()]
+    if type(own) == "table" and type(own.ids) == "table" and #SortedIds(own.ids) > MAX_IDS then
+        Msg(string.format("Du hast mehr als %d Rezepte markiert. Die Gilde sieht nur die ersten %d.", MAX_IDS, MAX_IDS))
+    end
+end
+
+-- Der Import läuft in kleinen Häppchen über mehrere Frames, damit der Client nicht hängt:
+-- je Durchlauf nur wenige Rezepte lesen/eintragen, danach einmal speichern, senden und die Liste neu zeichnen.
+-- Nach Import/Hinzufügen: nur meine Rezepte des betroffenen Berufs anzeigen
+local function ShowMineOf(key)
+    selectedCategory = key
+    onlyMine = true
+    crafterFilter = nil
+    searchQuery = ""
+    if searchBox then
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+    end
+    if scrollFrame then
+        scrollFrame:SetVerticalScroll(0)
+    end
+end
+
+local IMPORT_CHUNK = 12      -- Rezepte pro Durchlauf
+local IMPORT_INTERVAL = 0.05 -- Sekunden zwischen den Durchläufen
+local SEND_CHUNK = 60        -- IDs pro Sendedurchlauf (Nachrichten laufen zusätzlich über die Sync-Warteschlange)
+local importJob, importFrame
+
+local function FinishImport(job)
+    importJob = nil
+    if importFrame then
+        importFrame:SetScript("OnUpdate", nil)
+    end
+    table.sort(job.fresh)
+    -- Neue Rezepte in Etappen an die Gilde schicken (jede Etappe landet gedrosselt in der Sync-Warteschlange)
+    local pos, delay = 1, 0
+    while pos <= #job.fresh do
+        local part = {}
+        for i = pos, math.min(pos + SEND_CHUNK - 1, #job.fresh) do
+            part[#part + 1] = job.fresh[i]
+        end
+        pos = pos + SEND_CHUNK
+        if delay == 0 then
+            SendMeta(part, "GUILD")
+        elseif ns.Sync and ns.Sync.After then
+            ns.Sync:After(delay, function()
+                SendMeta(part, "GUILD")
+            end)
+        end
+        delay = delay + 1
+    end
+    RB:SetKnownMany(job.ids, true)
+    Msg(string.format("%s: %d Rezepte importiert.", ProfLabel(job.key), #job.ids))
+    WarnTooMany()
+    ShowMineOf(job.key)
+    RefreshList()
+end
+
+local function ImportStep(_, elapsed)
+    local job = importJob
+    if not job then
+        return
+    end
+    job.wait = job.wait + (elapsed or 0)
+    if job.wait < IMPORT_INTERVAL then
+        return
+    end
+    job.wait = 0
+    local last = math.min(job.pos + IMPORT_CHUNK - 1, job.total)
+    for i = job.pos, last do
+        local rec = job.fetch(i)
+        if rec and rec.unlearned then
+            job.unlearned = job.unlearned + 1
+        elseif rec then
+            job.read = job.read + 1
+            local status, have = RB:AddCustom(rec.id, job.key, rec.kind, rec.name, OwnName())
+            if status == "new" then
+                job.isNew = job.isNew + 1
+                job.fresh[#job.fresh + 1] = rec.id
+                job.ids[#job.ids + 1] = rec.id
+            elseif status == "exists" and have == job.key then
+                job.known = job.known + 1
+                job.ids[#job.ids + 1] = rec.id
+            else
+                job.other = job.other + 1
+            end
+        end
+    end
+    job.pos = last + 1
+    if job.pos > job.total then
+        FinishImport(job)
+    end
+end
+
+local function ImportFromWindow()
+    if importJob then
+        Msg("Der Import läuft noch.")
+        return
+    end
+    local key, total, fetch = ReadProfessionWindow()
+    if not key then
+        Msg(fetch or "Berufefenster konnte nicht gelesen werden.") -- Fehlertext (3. Rückgabewert)
+        return
+    end
+    if not RB:HasProfession(key) then
+        Msg("Dein Beruf " .. ProfLabel(key) .. " ist dem Addon noch nicht bekannt. Warte kurz und versuche es erneut.")
+        return
+    end
+    if total == 0 then
+        Msg("Im Berufefenster wurden keine Rezepte gefunden.")
+        return
+    end
+    importJob = { key = key, total = total, fetch = fetch, pos = 1, wait = 0, read = 0, unlearned = 0, isNew = 0, known = 0, other = 0, ids = {}, fresh = {} }
+    if not importFrame then
+        importFrame = CreateFrame("Frame")
+    end
+    importFrame:SetScript("OnUpdate", ImportStep)
+    Msg(string.format("%s: Import läuft ...", ProfLabel(key)))
+end
+
+local function AddFromLink(text)
+    local id, kind, linkName = ParseRecipeLink(text)
+    if not id then
+        Msg("Kein Rezeptlink erkannt. Klicke mit Shift auf ein Rezept (Berufefenster oder Chat), während das Feld aktiv ist.")
+        return false
+    end
+    local cat = selectedCategory
+    if not PROF_SET[cat] then
+        Msg("Wähle oben zuerst den Beruf des Rezepts im Dropdown aus.")
+        return false
+    end
+    if not RB:HasProfession(cat) then
+        Msg("Du hast den Beruf " .. ProfLabel(cat) .. " nicht.")
+        return false
+    end
+    local name = kind == "spell" and SpellName(id, linkName) or linkName
+    local status, have = RB:AddCustom(id, cat, kind, name or tostring(id), OwnName())
+    if status == "new" then
+        SendMeta({ id }, "GUILD")
+    elseif status == "conflict" or (status == "exists" and have ~= cat) then
+        Msg("Diese ID gehört schon zu einem anderen Eintrag (" .. ProfLabel(have) .. "). Es wurde nichts hinzugefügt.")
+        return false
+    elseif status ~= "exists" then
+        Msg("Das Rezept konnte nicht hinzugefügt werden.")
+        return false
+    end
+    RB:SetKnown(id, true)
+    Msg(string.format("%s: %s ist jetzt %s und für dich aktiviert.", ProfLabel(cat), name or tostring(id),
+        status == "new" and "neu in der Datenbank" or "schon in der Datenbank"))
+    WarnTooMany()
+    ShowMineOf(cat)
+    RefreshList()
+    return true
+end
+
+-- Shift+Klick auf Rezepte fügt den Link ins aktive Linkfeld ein
+local function InstallLinkHook()
+    if type(hooksecurefunc) ~= "function" then
+        return
+    end
+    local function Insert(text)
+        if linkBox and type(text) == "string" and linkBox:HasFocus() and not (linkBox:GetText() or ""):find(text, 1, true) then
+            linkBox:Insert(text)
+        end
+    end
+    if type(ChatEdit_InsertLink) == "function" then
+        pcall(hooksecurefunc, "ChatEdit_InsertLink", Insert)
+    end
+    if type(ChatFrameUtil) == "table" and type(ChatFrameUtil.InsertLink) == "function" then
+        pcall(hooksecurefunc, ChatFrameUtil, "InsertLink", Insert)
+    end
+end
+
 local function Build(parent)
     rootFrame = parent
 
     -- Handwerker-Filter gilt nur für den aktuellen Besuch: beim Verlassen des Rezeptbuchs entfernen.
     parent:HookScript("OnHide", function()
         crafterFilter = nil
+        manageMode = false -- Verwalten wird beim Verlassen des Rezeptbuchs geschlossen
+        if linkBox then
+            linkBox:SetText("")
+            linkBox:ClearFocus()
+        end
     end)
 
     -- Suche und Filter
@@ -1138,8 +1754,6 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
-    local searchClearBtn = ns.UI:AttachSearchClearButton(searchBox)
-
     -- Berufe (inkl. NPC) als Auswahlfeld direkt neben dem Suchfeld
     profDropdown = ns.UI:CreateDropdown(parent, 170, "Beruf wählen", selectedCategory, function()
         local opts = {}
@@ -1158,7 +1772,7 @@ local function Build(parent)
         end
         RefreshList()
     end, true)
-    profDropdown:SetPoint("LEFT", searchClearBtn, "RIGHT", 8, 0)
+    profDropdown:SetPoint("LEFT", searchBox, "RIGHT", 10, 0)
 
     onlyMineBtn = MakeFlatButton(parent, "Nur meine", 90)
     onlyMineBtn:SetPoint("LEFT", profDropdown, "RIGHT", 8, 0)
@@ -1254,6 +1868,7 @@ local function Build(parent)
         "Hier siehst du alle Rezepte der Berufe, die in Forever wichtig sind.",
         "",
         "• Über „Verwalten“ markierst du, welche Rezepte du selbst kannst. Andere Spieler sehen nur die Rezepte, die du hier aktivierst.",
+        "• Fehlt ein Rezept, kannst du es unter „Verwalten“ aus deinem Berufefenster importieren oder per Rezeptlink hinzufügen. Jedes Rezept steht nur einmal in der Datenbank.",
         "• Ein Klick auf ein Rezept zeigt, wer in der Gilde es herstellen kann.",
         "• Shift+Klick fügt den Link in den Chat ein.",
         "• Bei Rezepten mit Abklingzeit (z. B. Transmutationen, Mondstoff) steht die Zeit in Klammern hinter dem Namen.",
@@ -1273,13 +1888,66 @@ local function Build(parent)
     parent:HookScript("OnHide", CloseInfo)
 
     -- Hinweiszeile über der Liste
-    local hintLine = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    hintLine = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hintLine:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -37)
     hintLine:SetPoint("RIGHT", parent, "RIGHT", -4, 0)
     hintLine:SetJustifyH("LEFT")
     hintLine:SetWordWrap(false)
     hintLine:SetTextColor(0.72, 0.77, 0.63)
     hintLine:SetText("Handwerker können die Rezepte, die andere Spieler sehen sollen, über „Verwalten“ aktivieren.")
+
+    -- Im Verwalten-Modus: fehlende Rezepte hinzufügen
+    addBar = CreateFrame("Frame", nil, parent)
+    addBar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+    addBar:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
+    addBar:SetHeight(24)
+    addBar:Hide()
+    local importBtn = MakeFlatButton(addBar, "Aus Berufefenster importieren", 200)
+    StyleAction(importBtn)
+    importBtn:SetPoint("LEFT", addBar, "LEFT", 0, 0)
+    importBtn:SetScript("OnClick", ImportFromWindow)
+    importBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Rezepte aus dem Berufefenster", 1, 0.82, 0)
+        GameTooltip:AddLine("Öffne dein Berufefenster (z. B. Verzauberkunst) und klicke hier. Alle sichtbaren Rezepte kommen in die Datenbank, falls sie fehlen, und werden für dich aktiviert.", 0.85, 0.85, 0.80, true)
+        GameTooltip:Show()
+    end)
+    importBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    local orLabel = addBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    orLabel:SetPoint("LEFT", importBtn, "RIGHT", 14, 0)
+    orLabel:SetText("oder Rezeptlink:")
+    orLabel:SetTextColor(0.72, 0.77, 0.63)
+    linkBox = CreateFrame("EditBox", "AeternumRecipeBookLinkBox", addBar, "InputBoxTemplate")
+    linkBox:SetSize(190, 24)
+    linkBox:SetPoint("LEFT", orLabel, "RIGHT", 12, 0)
+    linkBox:SetAutoFocus(false)
+    linkBox:SetMaxLetters(400)
+    linkBox:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+    end)
+    local addBtn = MakeFlatButton(addBar, "Hinzufügen", 90)
+    StyleAction(addBtn)
+    addBtn:SetPoint("LEFT", linkBox, "RIGHT", 6, 0)
+    local function SubmitLink()
+        if AddFromLink(linkBox:GetText() or "") then
+            linkBox:SetText("")
+            linkBox:ClearFocus()
+        end
+    end
+    addBtn:SetScript("OnClick", SubmitLink)
+    linkBox:SetScript("OnEnterPressed", SubmitLink)
+    linkBox:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Rezeptlink", 1, 0.82, 0)
+        GameTooltip:AddLine("Feld anklicken, dann mit Shift auf ein Rezept klicken (Berufefenster oder Chat). Der Beruf wird oben im Dropdown gewählt.", 0.85, 0.85, 0.80, true)
+        GameTooltip:Show()
+    end)
+    linkBox:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    InstallLinkHook()
 
     -- Liste
     local listPanel = MakePanel(parent)

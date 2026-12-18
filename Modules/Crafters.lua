@@ -89,6 +89,7 @@ local RECIPEBOOK_PROFS = {
     alchemy = true,
     tailoring = true,
     engineering = true,
+    cooking = true,
 }
 local RECIPEBOOK_PROF_ORDER = {
     "alchemy",
@@ -97,6 +98,7 @@ local RECIPEBOOK_PROF_ORDER = {
     "blacksmithing",
     "tailoring",
     "enchanting",
+    "cooking",
 }
 
 local PROF_COLORS = {
@@ -125,7 +127,7 @@ local headerFrame
 local nameHeaderText
 local addonHeaderBtn
 local skillHeaderText
-local bookHeaderText
+local bookHeaderText, bookHeaderBtn
 local twinkHeaderText
 local actionsHeaderText
 
@@ -171,8 +173,8 @@ local function OpenRecipes(player)
         if RECIPEBOOK_PROFS[profKey] then
             category = profKey
         end
-    elseif (player.recipeCount or 0) > 0 then
-        category = "all"
+    else
+        category = "all" -- auch ohne eingetragene Rezepte öffnen, damit der Klick immer etwas bewirkt
     end
     if category then
         if GameTooltip then
@@ -382,10 +384,30 @@ local function GetOrCreateRow(index)
     row.sepLine:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
     row.sepLine:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
 
-    local highlight = row:CreateTexture(nil, "HIGHLIGHT")
+    -- Klickfläche über die GANZE Zeile (liegt unter dem Addon-Symbol und den Aktions-Buttons)
+    row.hit = CreateFrame("Button", nil, row)
+    row.hit:SetAllPoints(row)
+    row.hit:SetFrameLevel(row:GetFrameLevel() + 1)
+    row.hit:RegisterForClicks("LeftButtonUp")
+    local highlight = row.hit:CreateTexture(nil, "HIGHLIGHT")
     highlight:SetTexture("Interface\\Buttons\\WHITE8x8")
     highlight:SetVertexColor(0.66, 0.70, 0.58, 0.12)
-    highlight:SetAllPoints(row)
+    highlight:SetAllPoints(row.hit)
+    row.hit:SetScript("OnClick", function()
+        OpenRecipes(row.player)
+    end)
+    row.hit:SetScript("OnEnter", function()
+        local fn = row:GetScript("OnEnter")
+        if fn then
+            fn(row)
+        end
+    end)
+    row.hit:SetScript("OnLeave", function()
+        local fn = row:GetScript("OnLeave")
+        if fn then
+            fn(row)
+        end
+    end)
 
     row.onlineDot = row:CreateTexture(nil, "ARTWORK")
     row.onlineDot:SetSize(14, 14)
@@ -561,7 +583,7 @@ local function GetOrCreateRow(index)
             GameTooltip:AddLine("Status: Offline", 0.65, 0.65, 0.65)
         end
         local canOpenBook = (selectedProfession ~= nil and entry and RECIPEBOOK_PROFS[entry.profKey])
-            or (selectedProfession == nil and (player.recipeCount or 0) > 0 and player.recipeCategory and RECIPEBOOK_PROFS[player.recipeCategory])
+            or selectedProfession == nil
         if canOpenBook then
             GameTooltip:AddLine(selectedProfession == nil and "Linksklick: alle Rezepte im Rezeptbuch anzeigen" or "Linksklick: Rezepte im Rezeptbuch anzeigen", 0.72, 0.77, 0.63)
         end
@@ -703,7 +725,10 @@ local function EnsureSelectedProfession(stats)
 end
 
 local function IsSortKeyVisible(key)
-    if key == "name" or key == "recipes" then
+    if key == "name" then
+        return true
+    end
+    if key == "recipes" then
         return true
     end
     return key == "skill" and selectedProfession ~= nil
@@ -959,6 +984,9 @@ local function UpdateHeaders(layout)
     bookHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.bookX, 0)
     ns.UI:ApplySortLabel(bookHeaderText, "Rezepte", sortKey == "recipes", sortAsc)
     bookHeaderText:Show()
+    if bookHeaderBtn then
+        bookHeaderBtn:Show()
+    end
 
     actionsHeaderText:ClearAllPoints()
     actionsHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.actionsX - 8, 0)
@@ -1746,7 +1774,7 @@ local function Build(parent)
         end
         SetSort("skill")
     end)
-    ns.UI:AttachSortButton(headerFrame, bookHeaderText, function()
+    bookHeaderBtn = ns.UI:AttachSortButton(headerFrame, bookHeaderText, function()
         SetSort("recipes")
     end)
     local headerLine = listPanel:CreateTexture(nil, "ARTWORK")
