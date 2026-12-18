@@ -123,14 +123,29 @@ function ns:StripRealm(name)
     return name:match("^[^-]+") or name
 end
 
+local lowerCache, lowerCacheCount = {}, 0
+
 function ns:LowerUTF8(text)
     if type(text) ~= "string" then
         return ""
+    end
+    -- reiner ASCII-Text: string.lower reicht, die UTF-8-Ersetzungen wären wirkungslos
+    if not string.find(text, "[\128-\255]") then
+        return string.lower(text)
+    end
+    local cached = lowerCache[text]
+    if cached then
+        return cached
     end
     local lowered = string.lower(text)
     for upperChar, lowerChar in pairs(UTF8_UPPER_TO_LOWER) do
         lowered = lowered:gsub(upperChar, lowerChar)
     end
+    if lowerCacheCount >= 4000 then
+        lowerCache, lowerCacheCount = {}, 0
+    end
+    lowerCache[text] = lowered
+    lowerCacheCount = lowerCacheCount + 1
     return lowered
 end
 
@@ -369,32 +384,9 @@ local function RegisterSlashCommands()
             if DEFAULT_CHAT_FRAME then
                 DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r Fensterposition, Fenstergröße und Minimap-Winkel zurückgesetzt.")
             end
-        elseif cmd == "syncdiscord" then
-            if ns.Sync and type(ns.Sync.ImportLocalDiscordData) == "function" then
-                ns.Sync:ImportLocalDiscordData(false)
-            end
-            if ns.Sync and type(ns.Sync.RequestDiscordSync) == "function" then
-                ns.Sync:RequestDiscordSync(true)
-            end
-            if DEFAULT_CHAT_FRAME and ns.Sync and type(ns.Sync.GetDiscordSyncStatus) == "function" then
-                local st = ns.Sync:GetDiscordSyncStatus()
-                local verText = (st.version > 0 and type(date) == "function" and st.version > 1000000000)
-                    and date("%d.%m.%Y %H:%M", st.version)
-                    or (st.version > 0 and tostring(st.version) or "keiner")
-                local extra = ""
-                if st.transferTotal and st.transferTotal > 0 then
-                    extra = string.format(" | Empfang: %d/%d Chunks", st.transferReceived or 0, st.transferTotal)
-                end
-                local localFlag = st.hasLocalImport and " | lokale DiscordImport.lua aktiv" or ""
-                DEFAULT_CHAT_FRAME:AddMessage(string.format(
-                    "|cff00ccffAeternum:|r Discord-Sync angestoßen. Stand: %s (%d Profile, %d Chars%s%s).",
-                    verText, st.profileCount or 0, st.charCount or 0, localFlag, extra))
-            elseif DEFAULT_CHAT_FRAME then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r Sync-Modul nicht verfügbar.")
-            end
         else
             if DEFAULT_CHAT_FRAME then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster öffnen/schließen) | /aet reset (Position) | /aet syncdiscord (Discord-Mapping)")
+                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster öffnen/schließen) | /aet reset (Position zurücksetzen)")
             end
         end
     end
@@ -429,9 +421,6 @@ function ns:Init()
     end
     if self.RecipeBook and type(self.RecipeBook.Init) == "function" then
         self.RecipeBook:Init()
-    end
-    if self.GroupFinder and type(self.GroupFinder.Init) == "function" then
-        self.GroupFinder:Init()
     end
 
     table.sort(self.Modules, function(a, b)

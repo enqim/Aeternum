@@ -3,8 +3,10 @@ local _, ns = ...
 ns.Roster = ns.Roster or {}
 ns.rosterVersion = 0
 
-local NOTIFY_DELAY = 1.0
+local NOTIFY_DELAY = 3.0
 local REQUEST_MIN_GAP = 10
+local MIN_REBUILD_GAP = 4
+local forceBuild = false
 
 local ROLE_WORDS = {
     tank = "Tank",
@@ -13,13 +15,6 @@ local ROLE_WORDS = {
     heal = "Heiler",
     dd = "DD",
     dps = "DD",
-}
-
-local PURE_DD_CLASSES = {
-    MAGE = true,
-    WARLOCK = true,
-    HUNTER = true,
-    ROGUE = true,
 }
 
 local rosterInitialized = false
@@ -175,6 +170,7 @@ end
 
 function ns.Roster:RefreshNow()
     dirty = true
+    forceBuild = true
     return ns:GetRoster()
 end
 
@@ -183,6 +179,16 @@ function ns:GetRoster(maxAge)
     if snap and (not dirty or (maxAge and (t - builtAt) < maxAge)) then
         return snap
     end
+    -- Aufbau kostet einige Millisekunden: bei geladener Liste höchstens alle MIN_REBUILD_GAP Sekunden
+    if snap and snap.loaded and not forceBuild and (t - builtAt) < MIN_REBUILD_GAP then
+        -- später nachholen, damit die letzte Änderung nicht untergeht
+        if not notifyPending then
+            notifyPending = true
+            After(MIN_REBUILD_GAP - (t - builtAt) + 0.1, FireListeners)
+        end
+        return snap
+    end
+    forceBuild = false
     local fresh = Build()
     if not snap or fresh.signature ~= lastSignature then
         snap = fresh
@@ -327,12 +333,6 @@ function ns:GetGuildRoles()
         end
         if #found > 0 then
             roles[name] = table.concat(found, "/")
-        end
-    end
-
-    for _, name in ipairs(s.names) do
-        if PURE_DD_CLASSES[s.class[name]] then
-            roles[name] = "DD"
         end
     end
 
