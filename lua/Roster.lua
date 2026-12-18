@@ -3,7 +3,7 @@ local _, ns = ...
 ns.Roster = ns.Roster or {}
 ns.rosterVersion = 0
 
-local NOTIFY_DELAY = 1.0
+local NOTIFY_DELAY = 3.0
 local REQUEST_MIN_GAP = 10
 
 local ROLE_WORDS = {

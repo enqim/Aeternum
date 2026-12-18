@@ -750,6 +750,8 @@ local function OnEncounterEnd(encounterID, _, _, _, success)
     end
 end
 
+local questLevelsPending = false
+
 local function UpdateQuestLevels()
     local function Put(questId, level)
         questId = tonumber(questId)
@@ -776,6 +778,21 @@ local function UpdateQuestLevels()
             end
         end
     end)
+end
+
+local function ScheduleQuestLevels()
+    if questLevelsPending then
+        return
+    end
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        questLevelsPending = true
+        C_Timer.After(1.0, function()
+            questLevelsPending = false
+            UpdateQuestLevels()
+        end)
+    else
+        UpdateQuestLevels()
+    end
 end
 
 local function OnQuestTurnedIn(questId)
@@ -1084,7 +1101,9 @@ local function StartEvents()
             OnUnitSeen((...))
         elseif event == "QUEST_TURNED_IN" then
             OnQuestTurnedIn(...)
-        elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "PLAYER_ENTERING_WORLD" then
+        elseif event == "QUEST_LOG_UPDATE" then
+            ScheduleQuestLevels()
+        elseif event == "QUEST_ACCEPTED" or event == "PLAYER_ENTERING_WORLD" then
             UpdateQuestLevels()
         elseif event == "PVP_MATCH_COMPLETE" then
             OnPvpMatchComplete(...)

@@ -2417,23 +2417,23 @@ local function Build(parent)
     emptyText:Hide()
 
     ns:RegisterRosterListener(function()
+        if not (rootFrame and rootFrame:IsVisible()) then
+            return
+        end
         if classDropdown and type(classDropdown.Refresh) == "function" then
             classDropdown:Refresh()
         end
-        UpdateMembersHeaderStat()
-        if rootFrame and rootFrame:IsVisible() then
-            RefreshOwnProfileUI(false)
-            RefreshList(false)
-        end
+        RefreshOwnProfileUI(false)
+        RefreshList(false)
     end)
 
     if type(ns.RegisterSyncListener) == "function" then
         ns:RegisterSyncListener(function()
-            UpdateMembersHeaderStat()
-            if rootFrame and rootFrame:IsVisible() then
-                RefreshOwnProfileUI(false)
-                RefreshList(false)
+            if not (rootFrame and rootFrame:IsVisible()) then
+                return
             end
+            RefreshOwnProfileUI(false)
+            RefreshList(false)
         end)
     end
 

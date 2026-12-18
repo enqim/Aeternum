@@ -1824,24 +1824,24 @@ local function Build(parent)
     emptyText:Hide()
 
     ns:RegisterRosterListener(function()
+        if not (rootFrame and rootFrame:IsVisible()) then
+            return
+        end
         if classDropdown and type(classDropdown.Refresh) == "function" then
             classDropdown:Refresh()
         end
         if profDropdown and type(profDropdown.Refresh) == "function" then
             profDropdown:Refresh()
         end
-        UpdateCraftersHeaderStat()
-        if rootFrame and rootFrame:IsVisible() then
-            RefreshList(false)
-        end
+        RefreshList(false)
     end)
 
     if type(ns.RegisterSyncListener) == "function" then
         ns:RegisterSyncListener(function()
-            UpdateCraftersHeaderStat()
-            if rootFrame and rootFrame:IsVisible() then
-                RefreshList(false)
+            if not (rootFrame and rootFrame:IsVisible()) then
+                return
             end
+            RefreshList(false)
         end)
     end
 
