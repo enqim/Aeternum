@@ -1,31 +1,22 @@
 local _, ns = ...
 
 -- Hauptmenüpunkt "Rezeptbuch".
--- Zeigt alle hinterlegten Rezepte (lua\Recipes.lua) sowie kuratierte Zusatzrezepte je Beruf.
--- Spieler markieren per Klick (oder kuratiertem Berufefenster-Abgleich), welche Rezepte sie können.
--- Die Markierungen werden gespeichert (AeternumDB.recipeBook) und über den Addon-Kanal verteilt.
--- Fehlende einzelne Rezepte können auf eine Wunschliste gesetzt und von berechtigten Gildenrängen
--- (Gildenmeister, Offizier, Raid-Lead, Gildenbanker) freigegeben oder abgelehnt werden.
+-- Zeigt alle hinterlegten Rezepte (lua\Recipes.lua) je Beruf. Spieler markieren per Klick, welche
+-- Rezepte sie können. Die Markierungen werden gespeichert (AeternumDB.recipeBook) und über den
+-- Addon-Kanal an die Gilde verteilt. Gespeichert wird nur, was Spieler selbst markiert haben.
 --
 -- Nachrichten (Präfix wie Sync.lua, Typen werden dort über RegisterHandler zugestellt):
---   RBK|name|ts|idx|total|ids          Rezeptliste eines Spielers (IDs base36, kommagetrennt, in Teilen)
---   RBHELLO|ver|maxTs                  (GUILD) "mein neuester Stand" beim Login
---   RBHAVE|maxTs                       (WHISPER) Antwort: ich habe Neueres
---   RBSYNC|sinceTs                     (WHISPER) bitte alles seit sinceTs schicken
---   RBREQ|1                            (GUILD) falls noch gar nichts vorhanden ist
---   RBC|eintrag~eintrag...             kuratierte Zusatzrezepte (id36^code^s|i^ts36^name^von^freigeber)
---   RBW|eintrag~eintrag...             Wunschlisten-Vorschläge (id36^code^s|i^ts36^name^von)
---   RBD|eintrag~eintrag...             Lösch-/Ablehnungs-Zeitstempel (id36^c|w^ts36^von)
---   RBCHELLO|ver|maxTs|count           (GUILD) Katalog-Stand beim Login
---   RBCHAVE|maxTs|count                (WHISPER) Antwort: ich habe neueren Katalog-Stand
---   RBCSYNC|sinceTs                    (WHISPER) bitte Katalog-Änderungen seit sinceTs schicken
---   (Hinweis: das frühere unkuratierte RBM wird bewusst nicht mehr verarbeitet.)
+--   RBK|name|ts|idx|total|ids   Rezeptliste eines Spielers (IDs base36, kommagetrennt, in Teilen)
+--   RBHELLO|ver|maxTs           (GUILD) "mein neuester Stand" beim Login
+--   RBHAVE|maxTs                (WHISPER) Antwort: ich habe Neueres
+--   RBSYNC|sinceTs              (WHISPER) bitte alles seit sinceTs schicken
+--   RBREQ|1                     (GUILD) falls noch gar nichts vorhanden ist
+--   RBM|eintrag~eintrag...      von Spielern hinzugefügte Rezepte (id36^beruf^s|i^name^von), je Rezept nur einmal
 
 ns.RecipeBook = ns.RecipeBook or {}
 local RB = ns.RecipeBook
 
 local PROTOCOL_VERSION = 1
-local CATALOG_PROTOCOL_VERSION = 1
 local MAX_MESSAGE_BYTES = 255
 local MAX_CHUNKS = 12
 local MAX_IDS = 600
@@ -34,17 +25,7 @@ local FUTURE_TS_TOLERANCE = 300
 local BROADCAST_DELAY = 5
 local REQ_COOLDOWN = 60
 local MAX_SYNC_RECORDS = 25
-local MAX_CURATED = 1000 -- Obergrenze kuratierter Zusatzrezepte
-local MAX_WISHLIST = 200 -- Obergrenze offener Wunschlisten-Einträge
-local MAX_TOMBSTONES = 500 -- Obergrenze gespeicherter Lösch-/Ablehnungs-Zeitstempel
-local MAX_CATALOG_SYNC = 120 -- Obergrenze je RBCSYNC-Antwort
-local CATALOG_SYNC_COOLDOWN = 60
-local CURATOR_RANKS = {
-    ["Gildenmeister"] = true,
-    ["Offizier"] = true,
-    ["Raid-Lead"] = true,
-    ["Gildenbanker"] = true,
-}
+local MAX_CUSTOM = 3000 -- Obergrenze der zusätzlichen Rezepte in der gemeinsamen Datenbank
 
 local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -127,8 +108,6 @@ function RB:GetCrafters(id)
     return list
 end
 
-local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering", "cooking" }
-
 -- Anzahl der Rezepte einer Kategorie (Beruf), die ein Spieler kann.
 function RB:CountKnownIn(name, category)
     local rec = Store()[name]
@@ -143,37 +122,6 @@ function RB:CountKnownIn(name, category)
         end
     end
     return n
-end
-
--- Gesamtanzahl der Rezepte über alle Berufe, die ein Spieler kann (sowie der Beruf mit den meisten Rezepten).
-function RB:CountKnownAll(name)
-    local rec = Store()[name]
-    if type(rec) ~= "table" or type(rec.ids) ~= "table" or next(rec.ids) == nil or type(ns.Recipes) ~= "table" then
-        return 0, nil
-    end
-    local total = 0
-    local bestCat, bestCount = nil, 0
-    local seen = {}
-    for _, key in ipairs(PROFESSION_KEYS) do
-        local section = ns.Recipes[key]
-        if type(section) == "table" then
-            local catCount = 0
-            for id in pairs(section) do
-                if type(id) == "number" and rec.ids[id] then
-                    catCount = catCount + 1
-                    if not seen[id] then
-                        seen[id] = true
-                        total = total + 1
-                    end
-                end
-            end
-            if catCount > bestCount then
-                bestCount = catCount
-                bestCat = key
-            end
-        end
-    end
-    return total, bestCat
 end
 
 function RB:CountKnownByMe(ids)
@@ -191,6 +139,8 @@ end
 
 -- Beruf-Prüfung: Markieren darf nur, wer den Beruf selbst hat (laut Berufsliste des eigenen Charakters,
 -- die ns.Professions in AeternumDB.craftCache pflegt).
+local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering", "cooking", "mining" }
+
 local function CategoryOf(id)
     if type(ns.Recipes) == "table" then
         for _, key in ipairs(PROFESSION_KEYS) do
@@ -201,6 +151,19 @@ local function CategoryOf(id)
         end
     end
     return nil
+end
+
+-- Alle bekannten Rezepte eines Spielers über alle Berufe: Summe und der Beruf mit den meisten Rezepten
+function RB:CountKnownAll(name)
+    local total, bestKey, bestCount = 0, nil, 0
+    for _, key in ipairs(PROFESSION_KEYS) do
+        local n = self:CountKnownIn(name, key)
+        total = total + n
+        if n > bestCount then
+            bestKey, bestCount = key, n
+        end
+    end
+    return total, bestKey
 end
 
 function RB:HasProfession(key)
@@ -228,83 +191,28 @@ function RB:CanMark(id)
 end
 
 -- ---------------------------------------------------------------------------
--- Kuratierte Zusatzrezepte, Wunschliste & Lösch-Zeitstempel
+-- Zusätzliche Rezepte (von Spielern hinzugefügt)
 --
--- Die fest hinterlegten Rezepte (lua\Recipes.lua) bleiben unverändert.
--- Berufefenster-Importe markieren nur noch Rezepte aus der kuratierten Datenbank (lua\Recipes.lua +
--- freigegebene Einträge in AeternumDB.recipeCurated). Einzelne fehlende Rezepte landen auf der
--- gildenweit synchronisierten Wunschliste (AeternumDB.recipeWishlist) und können von berechtigten
--- Kuratoren freigegeben oder abgelehnt werden.
+-- Die fest hinterlegten Rezepte (lua\Recipes.lua) bleiben unverändert. Fehlt ein Rezept, kann ein Spieler
+-- mit dem passenden Beruf es hinzufügen. Es steht danach genau einmal in AeternumDB.recipeCustom (Schlüssel =
+-- ID) und wird zur Laufzeit in ns.Recipes[beruf] eingehängt, damit alles andere unverändert damit arbeitet.
+-- Welche Rezepte ein Spieler kann, steht wie bisher in seinem Eintrag (ids).
 
 local PROF_SET = {}
 for _, key in ipairs(PROFESSION_KEYS) do
     PROF_SET[key] = true
 end
-local CAT_TO_CODE = {
-    enchanting = "en",
-    blacksmithing = "bs",
-    leatherworking = "lw",
-    alchemy = "al",
-    tailoring = "tl",
-    engineering = "eg",
-    cooking = "ck",
-}
-local CODE_TO_CAT = {}
-for cat, code in pairs(CAT_TO_CODE) do
-    CODE_TO_CAT[code] = cat
-end
-local CAT_LABELS = {
-    all = "Alle Berufe",
-    enchanting = "Verzauberkunst",
-    blacksmithing = "Schmiedekunst",
-    leatherworking = "Lederverarbeitung",
-    alchemy = "Alchemie",
-    tailoring = "Schneiderei",
-    engineering = "Ingenieurskunst",
-    cooking = "Kochkunst",
-    npc = "NPC",
-}
 local KIND_CODE = { spell = "s", item = "i" }
 local CODE_KIND = { s = "spell", i = "item" }
 
-local RefreshList
-
-local function CatalogMsg(text)
-    print("|cffa8b394Aeternum|r: " .. text)
-end
-
-local function CatLabel(key)
-    return CAT_LABELS[key] or tostring(key)
-end
-
-local function CuratedStore()
+local function CustomStore()
     if type(AeternumDB) ~= "table" then
         AeternumDB = {}
     end
-    if type(AeternumDB.recipeCurated) ~= "table" then
-        AeternumDB.recipeCurated = {}
+    if type(AeternumDB.recipeCustom) ~= "table" then
+        AeternumDB.recipeCustom = {}
     end
-    return AeternumDB.recipeCurated
-end
-
-local function WishlistStore()
-    if type(AeternumDB) ~= "table" then
-        AeternumDB = {}
-    end
-    if type(AeternumDB.recipeWishlist) ~= "table" then
-        AeternumDB.recipeWishlist = {}
-    end
-    return AeternumDB.recipeWishlist
-end
-
-local function TombstoneStore()
-    if type(AeternumDB) ~= "table" then
-        AeternumDB = {}
-    end
-    if type(AeternumDB.recipeCatalogDeleted) ~= "table" then
-        AeternumDB.recipeCatalogDeleted = {}
-    end
-    return AeternumDB.recipeCatalogDeleted
+    return AeternumDB.recipeCustom
 end
 
 local function CleanName(name)
@@ -320,207 +228,80 @@ local function CleanName(name)
     return name
 end
 
-local function CleanActor(text)
-    if type(text) ~= "string" then
-        return nil
-    end
-    text = text:gsub("[|~%^%c]", "")
-    text = text:gsub("^%s+", "")
-    text = text:gsub("%s+$", "")
-    if text == "" or #text > 48 then
-        return nil
-    end
-    return text
-end
-
-local function IsValidTs(ts)
-    if type(ts) ~= "number" or ts <= 0 or ts ~= math.floor(ts) then
-        return false
-    end
-    local now = Now()
-    if now > 0 and ts > now + FUTURE_TS_TOLERANCE then
-        return false
-    end
-    return true
-end
-
-local function IsCuratorName(name)
-    if type(name) ~= "string" or name == "" then
-        return false
-    end
-    local short = ns:ResolveGuildMemberName(name)
-    local roster = ns:GetRoster(30)
-    if roster and roster.loaded then
-        return short ~= nil and CURATOR_RANKS[roster.rank[short]] == true
-    end
-    local own = OwnName()
-    local stripped = ns:StripRealm(name)
-    if own ~= "" and (short == own or stripped == own) then
-        local guildRank = type(GetGuildInfo) == "function" and select(2, GetGuildInfo("player")) or nil
-        return type(guildRank) == "string" and CURATOR_RANKS[guildRank] == true
-    end
-    if type(ns.RequestGuildRoster) == "function" then
-        ns:RequestGuildRoster()
-    end
-    return false
-end
-
-local function IsOwnCurator()
-    return IsCuratorName(OwnName())
-end
-
-function RB:IsOwnCurator()
-    return IsOwnCurator()
-end
-
-local function IsStaticRecipe(id)
-    if type(ns.NPCEnchants) == "table" and ns.NPCEnchants[id] ~= nil then
-        return true
-    end
-    if type(ns.Recipes) == "table" then
-        for _, key in ipairs(PROFESSION_KEYS) do
-            local sec = ns.Recipes[key]
-            if type(sec) == "table" and type(sec[id]) == "table" and not sec[id].custom then
-                return true
-            end
-        end
-    end
-    return false
-end
-
-local function CountTable(t)
+local function CountCustom()
     local n = 0
-    for _ in pairs(t) do
+    for _ in pairs(CustomStore()) do
         n = n + 1
     end
     return n
 end
 
-local function NextCatalogTs(id)
-    local cur = CuratedStore()[id]
-    local wish = WishlistStore()[id]
-    local tomb = TombstoneStore()[id]
-    return math.max(
-        Now(),
-        (type(cur) == "table" and tonumber(cur.t) or 0) + 1,
-        (type(wish) == "table" and tonumber(wish.t) or 0) + 1,
-        (type(tomb) == "table" and tonumber(tomb.t) or 0) + 1
-    )
-end
-
-local function PruneTombstones()
-    local store = TombstoneStore()
-    local total = CountTable(store)
-    if total <= MAX_TOMBSTONES then
-        return
+-- Fügt ein Rezept hinzu. Rückgabe: "new", "exists", "conflict" (gleiche ID, andere Art) oder "invalid"/"full";
+-- bei "exists"/"conflict" als zweiter Wert der Beruf, in dem die ID schon steht.
+function RB:AddCustom(id, cat, kind, name, by)
+    id = tonumber(id)
+    name = CleanName(name)
+    if not id or id ~= math.floor(id) or id < 1 or id > MAX_ID_VALUE or not name
+        or not PROF_SET[cat] or not CODE_KIND[KIND_CODE[kind] or ""] then
+        return "invalid"
     end
-    local items = {}
-    for id, e in pairs(store) do
-        items[#items + 1] = { id = id, t = type(e) == "table" and (tonumber(e.t) or 0) or 0 }
+    if type(ns.NPCEnchants) == "table" and ns.NPCEnchants[id] then
+        return "exists", "npc" -- fest hinterlegt (NPC-Liste): hat Vorrang
     end
-    table.sort(items, function(a, b)
-        if a.t ~= b.t then
-            return a.t < b.t
+    local have = CategoryOf(id)
+    if have then
+        local entry = ns.Recipes[have][id]
+        if (entry.kind or "spell") ~= kind then
+            return "conflict", have
         end
-        return tostring(a.id) < tostring(b.id)
-    end)
-    for i = 1, (#items - MAX_TOMBSTONES) do
-        store[items[i].id] = nil
+        return "exists", have
     end
-end
-
-local function CatalogStats()
-    local maxTs, count = 0, 0
-    for _, store in ipairs({ CuratedStore(), WishlistStore(), TombstoneStore() }) do
-        for _, e in pairs(store) do
-            if type(e) == "table" then
-                count = count + 1
-                local ts = tonumber(e.t) or 0
-                if ts > maxTs then
-                    maxTs = ts
-                end
-            end
-        end
+    if CountCustom() >= MAX_CUSTOM then
+        return "full"
     end
-    return maxTs, count
-end
-
-local function SetRuntimeRecipe(cat, id, name, kind, by, approvedBy)
+    CustomStore()[id] = { cat = cat, kind = kind, name = name, by = type(by) == "string" and by or "", t = Now() }
     if type(ns.Recipes) ~= "table" then
         ns.Recipes = {}
     end
     if type(ns.Recipes[cat]) ~= "table" then
         ns.Recipes[cat] = {}
     end
-    ns.Recipes[cat][id] = {
-        nameDE = name,
-        kind = kind,
-        custom = true,
-        by = by or "",
-        approvedBy = approvedBy or "",
-    }
+    ns.Recipes[cat][id] = { nameDE = name, kind = kind, custom = true }
+    return "new"
 end
 
-local function RemoveRuntimeCustomRecipe(cat, id)
-    local sec = type(ns.Recipes) == "table" and ns.Recipes[cat] or nil
-    if type(sec) == "table" and type(sec[id]) == "table" and sec[id].custom then
-        sec[id] = nil
-        return true
-    end
-    return false
-end
-
-local function IsCuratorActorOrStored(by, storedFlag)
-    if storedFlag == true then
-        return true
-    end
-    return IsCuratorName(by)
-end
-
--- Gespeicherte kuratierte Rezepte beim Start einhängen und Altlasten aus v1.1.2 verwerfen
-local function InjectCurated()
-    if type(AeternumDB) == "table" then
-        AeternumDB.recipeCustom = nil
-    end
-    local curated = CuratedStore()
-    local wishlist = WishlistStore()
-    local tombs = TombstoneStore()
-
-    for id, e in pairs(curated) do
-        local tomb = tombs[id]
-        local valid = type(id) == "number" and id > 0 and id <= MAX_ID_VALUE
-            and type(e) == "table" and PROF_SET[e.cat]
-            and CODE_KIND[KIND_CODE[e.kind] or ""] ~= nil
-            and CleanName(e.name) ~= nil
-            and IsValidTs(tonumber(e.t) or 0)
-            and not IsStaticRecipe(id)
-            and not (type(tomb) == "table" and tomb.scope == "c" and (tonumber(tomb.t) or 0) >= (tonumber(e.t) or 0))
-        if not valid then
-            curated[id] = nil
-        else
-            SetRuntimeRecipe(e.cat, id, e.name, e.kind, e.by, e.approvedBy)
+-- Gespeicherte zusätzliche Rezepte in ns.Recipes einhängen (beim Start)
+local function InjectCustom()
+    local store = CustomStore()
+    -- Fest hinterlegte Rezepte haben immer Vorrang: wurde eine ID inzwischen fest aufgenommen,
+    -- fliegt der Spieler-Eintrag aus der Datenbank (und wird nicht mehr verteilt).
+    for id in pairs(store) do
+        local static = type(ns.NPCEnchants) == "table" and ns.NPCEnchants[id] ~= nil
+        if not static and type(ns.Recipes) == "table" then
+            for _, key in ipairs(PROFESSION_KEYS) do
+                local sec = ns.Recipes[key]
+                if type(sec) == "table" and type(sec[id]) == "table" and not sec[id].custom then
+                    static = true
+                    break
+                end
+            end
+        end
+        if static then
+            store[id] = nil
         end
     end
-
-    for id, e in pairs(wishlist) do
-        local tomb = tombs[id]
-        local deletedByTomb = type(tomb) == "table"
-            and (tonumber(tomb.t) or 0) >= (tonumber(e.t) or 0)
-            and (tomb.scope == "c" or tomb.by == e.by or IsCuratorActorOrStored(tomb.by, tomb.curator))
-        local valid = type(id) == "number" and id > 0 and id <= MAX_ID_VALUE
-            and type(e) == "table" and PROF_SET[e.cat]
-            and CODE_KIND[KIND_CODE[e.kind] or ""] ~= nil
-            and CleanName(e.name) ~= nil
-            and IsValidTs(tonumber(e.t) or 0)
-            and not IsStaticRecipe(id)
-            and curated[id] == nil
-            and not deletedByTomb
-        if not valid then
-            wishlist[id] = nil
+    for id, e in pairs(store) do
+        if type(id) == "number" and type(e) == "table" and not CategoryOf(id)
+            and PROF_SET[e.cat] and CODE_KIND[KIND_CODE[e.kind] or ""] and CleanName(e.name) then
+            if type(ns.Recipes) ~= "table" then
+                ns.Recipes = {}
+            end
+            if type(ns.Recipes[e.cat]) ~= "table" then
+                ns.Recipes[e.cat] = {}
+            end
+            ns.Recipes[e.cat][id] = { nameDE = e.name, kind = e.kind, custom = true }
         end
     end
-
-    PruneTombstones()
 end
 
 -- ---------------------------------------------------------------------------
@@ -577,223 +358,49 @@ local function SendRecord(name, rec, channel, target)
     end
 end
 
-local function SendCatalogChunks(prefix, pieces, channel, target)
-    if not ns.Sync or type(pieces) ~= "table" or #pieces == 0 then
+-- Zusätzliche Rezepte (Liste von IDs) verschicken, so viele je Nachricht wie passen
+local function SendMeta(ids, channel, target)
+    if not ns.Sync or type(ids) ~= "table" or #ids == 0 then
         return
     end
-    local budget = MAX_MESSAGE_BYTES - (#prefix + 1)
+    local store = CustomStore()
+    local budget = MAX_MESSAGE_BYTES - 5 -- "RBM|"
     local current = ""
-    for _, piece in ipairs(pieces) do
-        if #piece <= budget then
-            if current ~= "" and #current + 1 + #piece > budget then
-                ns.Sync:Enqueue(prefix .. "|" .. current, channel, target)
-                current = piece
-            elseif current == "" then
-                current = piece
-            else
-                current = current .. "~" .. piece
+    for _, id in ipairs(ids) do
+        local e = store[id]
+        if type(e) == "table" and CODE_KIND[KIND_CODE[e.kind] or ""] then
+            local piece = table.concat({ ToBase36(id), e.cat, KIND_CODE[e.kind], e.name, e.by or "" }, "^")
+            if #piece <= budget then
+                if current ~= "" and #current + 1 + #piece > budget then
+                    ns.Sync:Enqueue("RBM|" .. current, channel, target)
+                    current = piece
+                elseif current == "" then
+                    current = piece
+                else
+                    current = current .. "~" .. piece
+                end
             end
         end
     end
     if current ~= "" then
-        ns.Sync:Enqueue(prefix .. "|" .. current, channel, target)
+        ns.Sync:Enqueue("RBM|" .. current, channel, target)
     end
 end
 
-local function SendCurated(ids, channel, target)
-    if type(ids) ~= "table" or #ids == 0 then
-        return
-    end
-    local store = CuratedStore()
-    local pieces = {}
-    for _, id in ipairs(ids) do
-        local e = store[id]
-        local catCode = type(e) == "table" and CAT_TO_CODE[e.cat] or nil
-        local kCode = type(e) == "table" and KIND_CODE[e.kind] or nil
-        local ts = type(e) == "table" and math.floor(tonumber(e.t) or 0) or 0
-        if catCode and kCode and ts > 0 and CleanActor(e.approvedBy) then
-            pieces[#pieces + 1] = table.concat({
-                ToBase36(id), catCode, kCode, ToBase36(ts), e.name, e.by or "", e.approvedBy
-            }, "^")
+-- Zusätzliche Rezepte, die in den Rezeptlisten (ids) vorkommen, einmal je ID
+local function CustomIdsIn(records)
+    local store = CustomStore()
+    local set = {}
+    for _, rec in ipairs(records) do
+        if type(rec) == "table" and type(rec.ids) == "table" then
+            for id in pairs(rec.ids) do
+                if store[id] then
+                    set[id] = true
+                end
+            end
         end
     end
-    SendCatalogChunks("RBC", pieces, channel, target)
-end
-
-local function SendWishlist(ids, channel, target)
-    if type(ids) ~= "table" or #ids == 0 then
-        return
-    end
-    local store = WishlistStore()
-    local pieces = {}
-    for _, id in ipairs(ids) do
-        local e = store[id]
-        local catCode = type(e) == "table" and CAT_TO_CODE[e.cat] or nil
-        local kCode = type(e) == "table" and KIND_CODE[e.kind] or nil
-        local ts = type(e) == "table" and math.floor(tonumber(e.t) or 0) or 0
-        local by = type(e) == "table" and CleanActor(e.by) or nil
-        if catCode and kCode and ts > 0 and by then
-            pieces[#pieces + 1] = table.concat({
-                ToBase36(id), catCode, kCode, ToBase36(ts), e.name, by
-            }, "^")
-        end
-    end
-    SendCatalogChunks("RBW", pieces, channel, target)
-end
-
-local function SendDeleted(ids, channel, target)
-    if type(ids) ~= "table" or #ids == 0 then
-        return
-    end
-    local store = TombstoneStore()
-    local pieces = {}
-    for _, id in ipairs(ids) do
-        local e = store[id]
-        local scope = type(e) == "table" and (e.scope == "c" and "c" or (e.scope == "w" and "w" or nil)) or nil
-        local ts = type(e) == "table" and math.floor(tonumber(e.t) or 0) or 0
-        local by = type(e) == "table" and CleanActor(e.by) or nil
-        if scope and ts > 0 and by then
-            pieces[#pieces + 1] = table.concat({ ToBase36(id), scope, ToBase36(ts), by }, "^")
-        end
-    end
-    SendCatalogChunks("RBD", pieces, channel, target)
-end
-
-function RB:WishlistCount()
-    return CountTable(WishlistStore())
-end
-
--- Fehlendes Einzelrezept auf die Wunschliste setzen.
-function RB:SuggestWishlist(id, cat, kind, name)
-    id = tonumber(id)
-    name = CleanName(name)
-    if not id or id ~= math.floor(id) or id < 1 or id > MAX_ID_VALUE or not name
-        or not PROF_SET[cat] or not CODE_KIND[KIND_CODE[kind] or ""] then
-        return "invalid"
-    end
-    if IsStaticRecipe(id) then
-        return "exists", CategoryOf(id) or "npc"
-    end
-    local cur = CuratedStore()[id]
-    if cur then
-        return "exists", cur.cat
-    end
-    local wish = WishlistStore()[id]
-    if wish then
-        return "wish_exists", wish.cat
-    end
-    local wStore = WishlistStore()
-    if CountTable(wStore) >= MAX_WISHLIST then
-        return "full"
-    end
-    local own = CleanActor(OwnName())
-    if not own then
-        return "invalid"
-    end
-    wStore[id] = { cat = cat, kind = kind, name = name, by = own, t = NextCatalogTs(id) }
-    SendWishlist({ id }, "GUILD")
-    ns:NotifySyncUpdated()
-    return "new"
-end
-
-function RB:ApproveWishlist(id)
-    id = tonumber(id)
-    if not id or not IsOwnCurator() then
-        return false
-    end
-    local wStore = WishlistStore()
-    local entry = wStore[id]
-    if type(entry) ~= "table" or not PROF_SET[entry.cat] or not CODE_KIND[KIND_CODE[entry.kind] or ""]
-        or not CleanName(entry.name) or IsStaticRecipe(id) then
-        return false
-    end
-    local cStore = CuratedStore()
-    if not cStore[id] and CountTable(cStore) >= MAX_CURATED then
-        CatalogMsg("Das Limit für kuratierte Zusatzrezepte ist erreicht.")
-        return false
-    end
-    local approver = CleanActor(OwnName())
-    if not approver then
-        return false
-    end
-    local ts = NextCatalogTs(id)
-    cStore[id] = {
-        cat = entry.cat,
-        kind = entry.kind,
-        name = entry.name,
-        by = entry.by or "",
-        approvedBy = approver,
-        t = ts,
-    }
-    SetRuntimeRecipe(entry.cat, id, entry.name, entry.kind, entry.by, approver)
-    wStore[id] = nil
-    local tombs = TombstoneStore()
-    if type(tombs[id]) == "table" and (tonumber(tombs[id].t) or 0) < ts then
-        tombs[id] = nil
-    end
-    SendCurated({ id }, "GUILD")
-    CatalogMsg(string.format("%s: %s wurde freigegeben und ins Rezeptbuch übernommen.", CatLabel(entry.cat), entry.name))
-    ns:NotifySyncUpdated()
-    return true
-end
-
-function RB:RejectWishlist(id)
-    id = tonumber(id)
-    if not id then
-        return false
-    end
-    local wStore = WishlistStore()
-    local entry = wStore[id]
-    if type(entry) ~= "table" then
-        return false
-    end
-    local isCurator = IsOwnCurator()
-    local own = CleanActor(OwnName())
-    local isOwn = own ~= nil and entry.by == own
-    if not isCurator and not isOwn then
-        return false
-    end
-    local ts = NextCatalogTs(id)
-    wStore[id] = nil
-    TombstoneStore()[id] = { t = ts, by = own or "", scope = "w", curator = isCurator }
-    PruneTombstones()
-    SendDeleted({ id }, "GUILD")
-    if isCurator then
-        CatalogMsg(string.format("%s: Vorschlag „%s“ wurde abgelehnt.", CatLabel(entry.cat), entry.name))
-    else
-        CatalogMsg(string.format("%s: Dein Vorschlag „%s“ wurde zurückgezogen.", CatLabel(entry.cat), entry.name))
-    end
-    ns:NotifySyncUpdated()
-    return true
-end
-
-function RB:RemoveCurated(id)
-    id = tonumber(id)
-    if not id or not IsOwnCurator() then
-        return false
-    end
-    local cStore = CuratedStore()
-    local entry = cStore[id]
-    if type(entry) ~= "table" then
-        return false
-    end
-    local own = CleanActor(OwnName())
-    if not own then
-        return false
-    end
-    local ts = NextCatalogTs(id)
-    RemoveRuntimeCustomRecipe(entry.cat, id)
-    cStore[id] = nil
-    WishlistStore()[id] = nil
-    TombstoneStore()[id] = { t = ts, by = own, scope = "c", curator = true }
-    PruneTombstones()
-    SendDeleted({ id }, "GUILD")
-    CatalogMsg(string.format("%s: Zusatzrezept „%s“ wurde aus dem Rezeptbuch entfernt.", CatLabel(entry.cat), entry.name))
-    ns:NotifySyncUpdated()
-    if RefreshList then
-        RefreshList()
-    end
-    return true
+    return SortedIds(set)
 end
 
 local broadcastPending = false
@@ -995,6 +602,14 @@ local function HandleRbSync(parts, channel, _, sender)
         end
         return a.name < b.name
     end)
+    local picked = {}
+    for i, item in ipairs(outgoing) do
+        if i > MAX_SYNC_RECORDS then
+            break
+        end
+        picked[#picked + 1] = item.rec
+    end
+    SendMeta(CustomIdsIn(picked), "WHISPER", sender)
     for i, item in ipairs(outgoing) do
         if i > MAX_SYNC_RECORDS then
             break
@@ -1013,302 +628,45 @@ local function HandleRbReq(_, _, shortSender, sender)
         local own = OwnName()
         local rec = own ~= "" and Store()[own] or nil
         if type(rec) == "table" then
+            SendMeta(CustomIdsIn({ rec }), "WHISPER", sender)
             SendRecord(own, rec, "WHISPER", sender)
         end
     end)
 end
 
-local collectingCatalogHave = false
-local catalogHelloTs = 0
-local catalogHelloCount = 0
-local bestCatalogHaveTs = 0
-local bestCatalogHaveCount = 0
-local bestCatalogHaveSender = nil
-local catalogSyncCooldowns = {}
-
--- Empfang kuratierter Zusatzrezepte: nur gültig, wenn vom Kurator (Rangprüfung über Gilden-Roster)
-local function HandleRbc(parts, channel, shortSender)
+-- Empfang zusätzlicher Rezepte: je ID nur einmal, vorhandene werden nicht überschrieben
+local function HandleRbm(parts, channel, shortSender)
     local body = parts[2]
     if type(body) ~= "string" or body == "" then
         return
     end
-    local sender = ns:ResolveGuildMemberName(shortSender)
-    if not sender then
-        return
-    end
-    local cStore = CuratedStore()
-    local wStore = WishlistStore()
-    local tombs = TombstoneStore()
-    local changed = false
+    local sender = ns:ResolveGuildMemberName(shortSender) or shortSender
+    local added = false
     local count = 0
     for entry in body:gmatch("[^~]+") do
         count = count + 1
         if count > 12 then
             break
         end
-        local idToken, catCode, kindCode, tsToken, rawName, rawBy, rawApprovedBy =
-            entry:match("^([0-9a-z]+)%^(%a+)%^(%a)%^([0-9a-z]+)%^([^%^]+)%^([^%^]*)%^([^%^]+)$")
+        local idToken, cat, kindCode, name, by = entry:match("^([0-9a-z]+)%^(%a+)%^(%a)%^([^%^]+)%^?([^%^]*)$")
         local id = idToken and #idToken <= 6 and tonumber(idToken, 36) or nil
-        local cat = catCode and CODE_TO_CAT[catCode] or nil
         local kind = kindCode and CODE_KIND[kindCode] or nil
-        local ts = tsToken and #tsToken <= 9 and tonumber(tsToken, 36) or nil
-        local name = CleanName(rawName)
-        local approvedBy
-        if channel ~= "WHISPER" then
-            approvedBy = IsCuratorName(sender) and sender or nil
-        else
-            local cand = ns:ResolveGuildMemberName(rawApprovedBy)
-            approvedBy = (cand and IsCuratorName(cand)) and cand or nil
-        end
-        if id and id > 0 and id <= MAX_ID_VALUE and cat and kind and IsValidTs(ts) and name and approvedBy then
-            local tomb = tombs[id]
-            local existing = cStore[id]
-            local blockedByTomb = type(tomb) == "table" and tomb.scope == "c" and (tonumber(tomb.t) or 0) >= ts
-            local blockedByExisting = type(existing) == "table" and (tonumber(existing.t) or 0) >= ts
-            local capBlocked = not existing and CountTable(cStore) >= MAX_CURATED
-            if not IsStaticRecipe(id) and not blockedByTomb and not blockedByExisting and not capBlocked then
-                if type(existing) == "table" and existing.cat ~= cat then
-                    RemoveRuntimeCustomRecipe(existing.cat, id)
-                end
-                local by = CleanActor(rawBy) or ""
-                cStore[id] = {
-                    cat = cat,
-                    kind = kind,
-                    name = name,
-                    by = by,
-                    approvedBy = approvedBy,
-                    t = ts,
-                }
-                SetRuntimeRecipe(cat, id, name, kind, by, approvedBy)
-                wStore[id] = nil
-                if type(tomb) == "table" and (tonumber(tomb.t) or 0) < ts then
-                    tombs[id] = nil
-                end
-                changed = true
+        if id and kind then
+            if channel ~= "WHISPER" then
+                by = sender -- öffentliche Meldung: der Absender hat das Rezept hinzugefügt
+            end
+            if RB:AddCustom(id, cat, kind, name, by) == "new" then
+                added = true
             end
         end
     end
-    if changed then
+    if added then
         ns:NotifySyncUpdated()
     end
 end
 
--- Empfang von Wunschlisten-Vorschlägen
-local function HandleRbw(parts, channel, shortSender)
-    local body = parts[2]
-    if type(body) ~= "string" or body == "" then
-        return
-    end
-    local sender = ns:ResolveGuildMemberName(shortSender)
-    if not sender then
-        return
-    end
-    local cStore = CuratedStore()
-    local wStore = WishlistStore()
-    local tombs = TombstoneStore()
-    local changed = false
-    local count = 0
-    for entry in body:gmatch("[^~]+") do
-        count = count + 1
-        if count > 12 then
-            break
-        end
-        local idToken, catCode, kindCode, tsToken, rawName, rawBy =
-            entry:match("^([0-9a-z]+)%^(%a+)%^(%a)%^([0-9a-z]+)%^([^%^]+)%^([^%^]+)$")
-        local id = idToken and #idToken <= 6 and tonumber(idToken, 36) or nil
-        local cat = catCode and CODE_TO_CAT[catCode] or nil
-        local kind = kindCode and CODE_KIND[kindCode] or nil
-        local ts = tsToken and #tsToken <= 9 and tonumber(tsToken, 36) or nil
-        local name = CleanName(rawName)
-        local by
-        if channel ~= "WHISPER" then
-            by = sender
-        else
-            by = ns:ResolveGuildMemberName(rawBy) or CleanActor(rawBy)
-        end
-        if id and id > 0 and id <= MAX_ID_VALUE and cat and kind and IsValidTs(ts) and name and by then
-            local tomb = tombs[id]
-            local existing = wStore[id]
-            local blockedByTomb = type(tomb) == "table"
-                and (tonumber(tomb.t) or 0) >= ts
-                and (tomb.scope == "c" or tomb.by == by or IsCuratorActorOrStored(tomb.by, tomb.curator))
-            local blockedByExisting = type(existing) == "table" and (tonumber(existing.t) or 0) >= ts
-            local capBlocked = not existing and CountTable(wStore) >= MAX_WISHLIST
-            if not IsStaticRecipe(id) and not cStore[id] and not blockedByTomb and not blockedByExisting and not capBlocked then
-                wStore[id] = { cat = cat, kind = kind, name = name, by = by, t = ts }
-                changed = true
-            end
-        end
-    end
-    if changed then
-        ns:NotifySyncUpdated()
-    end
-end
-
--- Empfang von Lösch-/Ablehnungs-Zeitstempeln
-local function HandleRbd(parts, channel, shortSender)
-    local body = parts[2]
-    if type(body) ~= "string" or body == "" then
-        return
-    end
-    local sender = ns:ResolveGuildMemberName(shortSender)
-    if not sender then
-        return
-    end
-    local cStore = CuratedStore()
-    local wStore = WishlistStore()
-    local tombs = TombstoneStore()
-    local changed = false
-    local pruned = false
-    local count = 0
-    for entry in body:gmatch("[^~]+") do
-        count = count + 1
-        if count > 12 then
-            break
-        end
-        local idToken, scope, tsToken, rawBy =
-            entry:match("^([0-9a-z]+)%^([cw])%^([0-9a-z]+)%^([^%^]+)$")
-        local id = idToken and #idToken <= 6 and tonumber(idToken, 36) or nil
-        local ts = tsToken and #tsToken <= 9 and tonumber(tsToken, 36) or nil
-        local by
-        if channel ~= "WHISPER" then
-            by = sender
-        else
-            by = ns:ResolveGuildMemberName(rawBy)
-        end
-        if id and id > 0 and id <= MAX_ID_VALUE and scope and IsValidTs(ts) and by then
-            local isCurator = IsCuratorName(by)
-            local wish = wStore[id]
-            local allowed = true
-            if scope == "c" then
-                allowed = isCurator
-            elseif channel ~= "WHISPER" then
-                allowed = isCurator or (type(wish) == "table" and wish.by == by)
-            end
-            if allowed then
-                if scope == "c" then
-                    local cur = cStore[id]
-                    if type(cur) == "table" and (tonumber(cur.t) or 0) <= ts then
-                        RemoveRuntimeCustomRecipe(cur.cat, id)
-                        cStore[id] = nil
-                        changed = true
-                    end
-                    if type(wish) == "table" and (tonumber(wish.t) or 0) <= ts then
-                        wStore[id] = nil
-                        changed = true
-                    end
-                else
-                    if type(wish) == "table" and (tonumber(wish.t) or 0) <= ts and (isCurator or wish.by == by) then
-                        wStore[id] = nil
-                        changed = true
-                    end
-                end
-                local prevTomb = tombs[id]
-                local canOverwrite = type(prevTomb) ~= "table"
-                    or (ts > (tonumber(prevTomb.t) or 0) and (isCurator or not IsCuratorActorOrStored(prevTomb.by, prevTomb.curator)))
-                if canOverwrite then
-                    tombs[id] = { t = ts, by = by, scope = scope, curator = isCurator }
-                    pruned = true
-                end
-            end
-        end
-    end
-    if pruned then
-        PruneTombstones()
-    end
-    if changed then
-        ns:NotifySyncUpdated()
-    end
-end
-
-local function HandleRbcHello(parts, _, _, sender)
-    local ver = tonumber(parts[2])
-    local incomingTs = tonumber(parts[3])
-    local incomingCount = tonumber(parts[4])
-    if ver ~= CATALOG_PROTOCOL_VERSION or not incomingTs or incomingTs < 0 or not incomingCount or incomingCount < 0 then
-        return
-    end
-    local localMax, localCount = CatalogStats()
-    if localMax > incomingTs or localCount > incomingCount then
-        ns.Sync:Enqueue(string.format("RBCHAVE|%d|%d", localMax, localCount), "WHISPER", sender)
-    end
-end
-
-local function HandleRbcHave(parts, channel, _, sender)
-    if not collectingCatalogHave or channel ~= "WHISPER" then
-        return
-    end
-    local peerTs = tonumber(parts[2])
-    local peerCount = tonumber(parts[3])
-    if not peerTs or peerTs < 0 or not peerCount or peerCount < 0 then
-        return
-    end
-    if peerTs > bestCatalogHaveTs or (peerTs == bestCatalogHaveTs and peerCount > bestCatalogHaveCount) then
-        bestCatalogHaveTs = peerTs
-        bestCatalogHaveCount = peerCount
-        bestCatalogHaveSender = sender
-    end
-end
-
-local function HandleRbcSync(parts, channel, shortSender, sender)
-    if channel ~= "WHISPER" then
-        return
-    end
-    local since = tonumber(parts[2])
-    if not since or since < 0 then
-        return
-    end
-    local now = (type(GetTime) == "function" and GetTime()) or 0
-    if (catalogSyncCooldowns[shortSender] or 0) > now then
-        return
-    end
-    catalogSyncCooldowns[shortSender] = now + CATALOG_SYNC_COOLDOWN
-
-    local outgoing = {}
-    for id, e in pairs(CuratedStore()) do
-        if type(id) == "number" and type(e) == "table" and (tonumber(e.t) or 0) > since then
-            outgoing[#outgoing + 1] = { kind = "c", id = id, t = tonumber(e.t) or 0 }
-        end
-    end
-    for id, e in pairs(WishlistStore()) do
-        if type(id) == "number" and type(e) == "table" and (tonumber(e.t) or 0) > since then
-            outgoing[#outgoing + 1] = { kind = "w", id = id, t = tonumber(e.t) or 0 }
-        end
-    end
-    for id, e in pairs(TombstoneStore()) do
-        if type(id) == "number" and type(e) == "table" and (tonumber(e.t) or 0) > since then
-            outgoing[#outgoing + 1] = { kind = "d", id = id, t = tonumber(e.t) or 0 }
-        end
-    end
-    table.sort(outgoing, function(a, b)
-        if a.t ~= b.t then
-            return a.t < b.t
-        end
-        if a.kind ~= b.kind then
-            return a.kind < b.kind
-        end
-        return a.id < b.id
-    end)
-
-    local curIds, wishIds, delIds = {}, {}, {}
-    for i, item in ipairs(outgoing) do
-        if i > MAX_CATALOG_SYNC then
-            break
-        end
-        if item.kind == "c" then
-            curIds[#curIds + 1] = item.id
-        elseif item.kind == "w" then
-            wishIds[#wishIds + 1] = item.id
-        else
-            delIds[#delIds + 1] = item.id
-        end
-    end
-    SendCurated(curIds, "WHISPER", sender)
-    SendWishlist(wishIds, "WHISPER", sender)
-    SendDeleted(delIds, "WHISPER", sender)
-end
-
-local windowOpen = { trade = false, craft = false }
+RB.SendMeta = SendMeta
+RB.HandleMeta = HandleRbm
 
 function RB:Init()
     if self.initialized then
@@ -1316,35 +674,14 @@ function RB:Init()
     end
     self.initialized = true
     Store()
-    InjectCurated()
+    InjectCustom()
 
-    ns.Sync:RegisterHandler("RBC", HandleRbc)
-    ns.Sync:RegisterHandler("RBW", HandleRbw)
-    ns.Sync:RegisterHandler("RBD", HandleRbd)
-    ns.Sync:RegisterHandler("RBCHELLO", HandleRbcHello)
-    ns.Sync:RegisterHandler("RBCHAVE", HandleRbcHave)
-    ns.Sync:RegisterHandler("RBCSYNC", HandleRbcSync)
+    ns.Sync:RegisterHandler("RBM", HandleRbm)
     ns.Sync:RegisterHandler("RBK", HandleRbk)
     ns.Sync:RegisterHandler("RBHELLO", HandleRbHello)
     ns.Sync:RegisterHandler("RBHAVE", HandleRbHave)
     ns.Sync:RegisterHandler("RBSYNC", HandleRbSync)
     ns.Sync:RegisterHandler("RBREQ", HandleRbReq)
-
-    -- Merkt sich innerhalb der Gilde, ob ein Berufefenster offen ist (zusätzlich zur Fenstersichtbarkeit)
-    local winFrame = CreateFrame("Frame")
-    local winMap = {
-        TRADE_SKILL_SHOW = { "trade", true }, TRADE_SKILL_CLOSE = { "trade", false },
-        CRAFT_SHOW = { "craft", true }, CRAFT_CLOSE = { "craft", false },
-    }
-    for event in pairs(winMap) do
-        pcall(winFrame.RegisterEvent, winFrame, event)
-    end
-    winFrame:SetScript("OnEvent", function(_, event)
-        local m = winMap[event]
-        if m then
-            windowOpen[m[1]] = m[2]
-        end
-    end)
 
     ns.Sync:After(math.random(10, 20), function()
         BroadcastOwn()
@@ -1364,24 +701,6 @@ function RB:Init()
             elseif localMax == 0 then
                 ns.Sync:Enqueue("RBREQ|1", "GUILD")
             end
-
-            local catMax, catCount = CatalogStats()
-            collectingCatalogHave = true
-            catalogHelloTs = catMax
-            catalogHelloCount = catCount
-            bestCatalogHaveTs = catMax
-            bestCatalogHaveCount = catCount
-            bestCatalogHaveSender = nil
-            ns.Sync:Enqueue(string.format("RBCHELLO|%d|%d|%d", CATALOG_PROTOCOL_VERSION, catMax, catCount), "GUILD")
-
-            ns.Sync:After(2.0, function()
-                collectingCatalogHave = false
-                if bestCatalogHaveSender then
-                    local since = (bestCatalogHaveTs > catalogHelloTs) and catalogHelloTs or 0
-                    ns.Sync:Enqueue(string.format("RBCSYNC|%d", since), "WHISPER", bestCatalogHaveSender)
-                    bestCatalogHaveSender = nil
-                end
-            end)
         end)
     end)
 end
@@ -1402,48 +721,23 @@ local CATEGORIES = {
     { key = "tailoring",      label = "Schneiderei" },
     { key = "engineering",    label = "Ingenieurskunst" },
     { key = "cooking",        label = "Kochkunst" },
+    { key = "mining",         label = "Bergbau" },
     { key = "npc",            label = "NPC", icon = "Interface\\Icons\\INV_Misc_Note_01" },
 }
 
-local pendingDeleteId = nil
-
-if type(StaticPopupDialogs) == "table" then
-    StaticPopupDialogs["AETERNUM_RECIPE_DELETE_CUSTOM"] = {
-        text = "Möchtest du das Zusatzrezept „%s“ wirklich gildenweit aus dem Rezeptbuch entfernen?",
-        button1 = YES or "Ja",
-        button2 = CANCEL or "Abbrechen",
-        OnAccept = function()
-            local id = pendingDeleteId
-            pendingDeleteId = nil
-            if id then
-                RB:RemoveCurated(id)
-            end
-        end,
-        OnCancel = function()
-            pendingDeleteId = nil
-        end,
-        timeout = 0,
-        whileDead = true,
-        hideOnEscape = true,
-        preferredIndex = 3,
-    }
-end
-
-local rootFrame, scrollFrame, scrollChild, statusText, emptyText, searchBox, onlyMineBtn, manageBtn, wishlistBtn
+local rootFrame, scrollFrame, scrollChild, statusText, emptyText, searchBox, onlyMineBtn, manageBtn
 local headerCheck, headerCheckMark, headerName
 local shownList = {}
 local manageMode = false
-local wishlistMode = false
 local headerAllMarked = false
-local profDropdown, wishProfDropdown
+local profDropdown
 local rowPool = {}
 local selectedCategory = "all"
-local wishProfCategory = "enchanting"
 local searchQuery = ""
 local onlyMine = false
 local crafterFilter = nil
 local showAllBtn, headerCrafters, headerZone, headerRowFrame, headerProf
-local hintLine, addBar, linkBox, wishAddBar, wishLinkBox
+local hintLine, addBar, linkBox
 
 local function IconFor(id, kind)
     local icon
@@ -1571,23 +865,9 @@ local function StyleAction(btn)
     btn.label:SetTextColor(0.96, 0.90, 0.60)
 end
 
-local function StyleApprove(btn)
-    btn.bg:SetVertexColor(0.16, 0.30, 0.18, 1)
-    btn.bottomBorder:SetHeight(2)
-    btn.bottomBorder:SetVertexColor(0.42, 0.80, 0.42, 0.90)
-    btn.label:SetTextColor(0.84, 0.96, 0.84)
-end
-
-local function StyleDanger(btn)
-    btn.bg:SetVertexColor(0.28, 0.15, 0.15, 1)
-    btn.bottomBorder:SetHeight(2)
-    btn.bottomBorder:SetVertexColor(0.75, 0.38, 0.38, 0.85)
-    btn.label:SetTextColor(0.95, 0.80, 0.80)
-end
-
-local function MakeFlatButton(parent, text, width, height)
+local function MakeFlatButton(parent, text, width)
     local btn = CreateFrame("Button", nil, parent)
-    btn:SetSize(width, height or 24)
+    btn:SetSize(width, 24)
     btn:RegisterForClicks("LeftButtonUp")
 
     btn.bg = btn:CreateTexture(nil, "BACKGROUND")
@@ -1631,6 +911,63 @@ local function MakeFlatButton(parent, text, width, height)
 end
 
 -- Liste der Rezepte der gewählten Kategorie (gefiltert, nach Namen sortiert).
+-- Name vom Client (in der Spielsprache) für Einträge ohne festen deutschen Namen.
+-- Gegenstände kennt der Client evtl. erst nach kurzer Zeit: dann wird nachgeladen und die Liste später aktualisiert.
+local clientNames = {}
+local nameRequested = {}
+local namesPending = false
+local function ClientName(id, kind)
+    local cached = clientNames[id]
+    if cached then
+        return cached
+    end
+    local name
+    if kind == "item" then
+        if type(GetItemInfo) == "function" then
+            name = GetItemInfo(id)
+        end
+        if not name then
+            namesPending = true
+        end
+        if not name and not nameRequested[id] then
+            nameRequested[id] = true
+            if C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then
+                pcall(C_Item.RequestLoadItemDataByID, id)
+            end
+        end
+    else
+        if type(GetSpellInfo) == "function" then
+            local ok, n = pcall(GetSpellInfo, id)
+            if ok and type(n) == "string" then
+                name = n
+            end
+        end
+        if not name and C_Spell and type(C_Spell.GetSpellName) == "function" then
+            local ok, n = pcall(C_Spell.GetSpellName, id)
+            if ok and type(n) == "string" then
+                name = n
+            end
+        end
+    end
+    if type(name) == "string" and name ~= "" then
+        clientNames[id] = name
+        return name
+    end
+    return nil
+end
+
+-- Kleinschreibung je Rezeptname nur einmal berechnen (die Liste wird oft neu aufgebaut)
+local lowerCache = {}
+local function LowerName(id, name)
+    local c = lowerCache[id]
+    if c and c.name == name then
+        return c.lower
+    end
+    local lower = ns:LowerUTF8(name)
+    lowerCache[id] = { name = name, lower = lower }
+    return lower
+end
+
 local function BuildEntries()
     -- Quellen: gewählter Beruf, NPC oder bei "Alle Berufe" alle Berufe (ohne NPC)
     local sources = {}
@@ -1643,6 +980,7 @@ local function BuildEntries()
     else
         sources[1] = { key = selectedCategory, section = type(ns.Recipes) == "table" and ns.Recipes[selectedCategory] or nil }
     end
+    namesPending = false
     local all, filtered = {}, {}
     local q = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$") or "")
     local hasProfFilter = onlyMine and RB:HasProfessionIn(selectedCategory)
@@ -1650,21 +988,8 @@ local function BuildEntries()
         if type(src.section) == "table" then
             for id, entry in pairs(src.section) do
                 if type(id) == "number" and type(entry) == "table" then
-                    local name = entry.nameDE or tostring(id)
-                    local item = {
-                        id = id,
-                        cat = src.key,
-                        name = name,
-                        kind = entry.kind or "spell",
-                        formula = entry.formula,
-                        cooldown = entry.cooldown,
-                        npc = entry.npc,
-                        zone = entry.zone,
-                        custom = entry.custom == true,
-                        by = entry.by,
-                        approvedBy = entry.approvedBy,
-                        lower = ns:LowerUTF8(name),
-                    }
+                    local name = entry.nameDE or ClientName(id, entry.kind or "spell") or entry.nameEN or tostring(id)
+                    local item = { id = id, cat = src.key, name = name, kind = entry.kind or "spell", formula = entry.formula, cooldown = entry.cooldown, npc = entry.npc, zone = entry.zone, lower = LowerName(id, name) }
                     all[#all + 1] = item
                     local matches = (q == "") or item.lower:find(q, 1, true) ~= nil
                     if matches and crafterFilter and not RB:IsKnown(crafterFilter, id) then
@@ -1678,49 +1003,6 @@ local function BuildEntries()
         end
     end
     table.sort(filtered, function(a, b)
-        if a.lower ~= b.lower then
-            return a.lower < b.lower
-        end
-        return a.id < b.id
-    end)
-    return all, filtered
-end
-
-local function BuildWishlistEntries()
-    local all, filtered = {}, {}
-    local q = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$") or "")
-    local filterByCat = PROF_SET[selectedCategory] == true
-    for id, e in pairs(WishlistStore()) do
-        if type(id) == "number" and type(e) == "table" and PROF_SET[e.cat] then
-            local name = e.name or tostring(id)
-            local by = e.by or ""
-            local catName = CatLabel(e.cat)
-            local item = {
-                id = id,
-                cat = e.cat,
-                name = name,
-                kind = e.kind or "spell",
-                by = by,
-                t = tonumber(e.t) or 0,
-                lower = ns:LowerUTF8(name),
-                lowerBy = ns:LowerUTF8(by),
-                lowerCat = ns:LowerUTF8(catName),
-            }
-            all[#all + 1] = item
-            local catOk = (not filterByCat) or (item.cat == selectedCategory)
-            local queryOk = (q == "")
-                or item.lower:find(q, 1, true) ~= nil
-                or item.lowerBy:find(q, 1, true) ~= nil
-                or item.lowerCat:find(q, 1, true) ~= nil
-            if catOk and queryOk then
-                filtered[#filtered + 1] = item
-            end
-        end
-    end
-    table.sort(filtered, function(a, b)
-        if a.t ~= b.t then
-            return a.t > b.t
-        end
         if a.lower ~= b.lower then
             return a.lower < b.lower
         end
@@ -1763,31 +1045,10 @@ local function ShowRowTooltip(row)
         GameTooltip:AddLine(row.entryName or tostring(id), 1, 1, 1)
     end
 
-    local roster = ns:GetRoster()
-    local classes = roster and roster.class or {}
-
-    if row.entryWishlist then
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddDoubleLine("Beruf:", CatLabel(row.entryCat), 0.72, 0.77, 0.63, 0.87, 0.89, 0.83)
-        if type(row.entryBy) == "string" and row.entryBy ~= "" then
-            local r, g, b = ns:GetClassColor(classes[row.entryBy], nil, 0.87, 0.89, 0.83)
-            GameTooltip:AddDoubleLine("Vorgeschlagen von:", row.entryBy, 0.72, 0.77, 0.63, r, g, b)
-        end
-        GameTooltip:AddLine(" ")
-        if IsOwnCurator() then
-            GameTooltip:AddLine("Freigeben übernimmt das Rezept gildenweit ins Rezeptbuch.", 0.64, 0.67, 0.60, true)
-        elseif row.entryBy == OwnName() then
-            GameTooltip:AddLine("Wartet auf Freigabe. Du kannst deinen Vorschlag zurückziehen.", 0.64, 0.67, 0.60, true)
-        else
-            GameTooltip:AddLine("Wartet auf Freigabe durch Gildenmeister, Offizier, Raid-Lead oder Gildenbanker.", 0.64, 0.67, 0.60, true)
-        end
-        GameTooltip:AddLine("Shift-Klick: im Chat verlinken", 0.64, 0.67, 0.60)
-        GameTooltip:Show()
-        return
-    end
-
     local crafters = RB:GetCrafters(id)
+    local roster = ns:GetRoster()
     local online = roster and roster.online or {}
+    local classes = roster and roster.class or {}
     if #crafters > 0 then
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine(string.format("Können es (%d):", #crafters), 1, 0.82, 0)
@@ -1808,14 +1069,6 @@ local function ShowRowTooltip(row)
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("Abklingzeit: " .. row.entryCooldown, 1, 0.82, 0)
     end
-    if row.entryCustom then
-        GameTooltip:AddLine(" ")
-        local metaLine = "Kuratiertes Zusatzrezept"
-        if type(row.entryApprovedBy) == "string" and row.entryApprovedBy ~= "" then
-            metaLine = metaLine .. " (freigegeben von " .. row.entryApprovedBy .. ")"
-        end
-        GameTooltip:AddLine(metaLine, 0.72, 0.77, 0.63)
-    end
     GameTooltip:AddLine(" ")
     if manageMode then
         GameTooltip:AddLine("Klick: als gelernt markieren / entfernen", 0.64, 0.67, 0.60)
@@ -1827,8 +1080,15 @@ local function ShowRowTooltip(row)
 end
 
 local function CategoryLabel(key)
-    return CatLabel(key)
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.key == key then
+            return cat.label
+        end
+    end
+    return tostring(key)
 end
+
+local RefreshList
 
 local function GetRow(index)
     local row = rowPool[index]
@@ -1881,7 +1141,6 @@ local function GetRow(index)
     row.crafters:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     row.crafters:SetWidth(200)
     row.crafters:SetJustifyH("RIGHT")
-    row.crafters:SetWordWrap(false)
 
     row.zone = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     row.zone:SetPoint("RIGHT", row, "RIGHT", -12, 0)
@@ -1908,82 +1167,6 @@ local function GetRow(index)
     row.name:SetJustifyH("LEFT")
     row.name:SetWordWrap(false)
 
-    row.rejectBtn = MakeFlatButton(row, "Ablehnen", 68, 22)
-    StyleDanger(row.rejectBtn)
-    row.rejectBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-    row.rejectBtn:Hide()
-    row.rejectBtn:SetScript("OnClick", function()
-        if row.entryId and RB:RejectWishlist(row.entryId) then
-            RefreshList()
-        end
-    end)
-    row.rejectBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        if IsOwnCurator() then
-            GameTooltip:AddLine("Vorschlag ablehnen", 1, 0.82, 0)
-            GameTooltip:AddLine("Entfernt den Vorschlag gildenweit von der Wunschliste.", 0.85, 0.85, 0.80, true)
-        else
-            GameTooltip:AddLine("Vorschlag zurückziehen", 1, 0.82, 0)
-            GameTooltip:AddLine("Entfernt deinen eigenen Vorschlag wieder von der Wunschliste.", 0.85, 0.85, 0.80, true)
-        end
-        GameTooltip:Show()
-    end)
-    row.rejectBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    row.approveBtn = MakeFlatButton(row, "Freigeben", 74, 22)
-    StyleApprove(row.approveBtn)
-    row.approveBtn:SetPoint("RIGHT", row, "RIGHT", -80, 0)
-    row.approveBtn:Hide()
-    row.approveBtn:SetScript("OnClick", function()
-        if row.entryId and RB:ApproveWishlist(row.entryId) then
-            RefreshList()
-        end
-    end)
-    row.approveBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Freigeben", 1, 0.82, 0)
-        GameTooltip:AddLine("Übernimmt dieses Rezept gildenweit in das kuratierte Rezeptbuch.", 0.85, 0.85, 0.80, true)
-        GameTooltip:Show()
-    end)
-    row.approveBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    row.wishStatus = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.wishStatus:SetPoint("RIGHT", row, "RIGHT", -12, 0)
-    row.wishStatus:SetWidth(140)
-    row.wishStatus:SetJustifyH("RIGHT")
-    row.wishStatus:SetTextColor(0.64, 0.67, 0.60)
-    row.wishStatus:SetText("Offen")
-    row.wishStatus:Hide()
-
-    row.removeBtn = MakeFlatButton(row, "×", 20, 20)
-    StyleDanger(row.removeBtn)
-    row.removeBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-    row.removeBtn:Hide()
-    row.removeBtn:SetScript("OnClick", function()
-        if not row.entryId or not IsOwnCurator() then
-            return
-        end
-        if type(StaticPopupDialogs) == "table" and type(StaticPopup_Show) == "function" then
-            pendingDeleteId = row.entryId
-            StaticPopup_Show("AETERNUM_RECIPE_DELETE_CUSTOM", row.entryName or tostring(row.entryId))
-        else
-            RB:RemoveCurated(row.entryId)
-        end
-    end)
-    row.removeBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Zusatzrezept entfernen", 1, 0.82, 0)
-        GameTooltip:AddLine("Entfernt dieses freigegebene Zusatzrezept gildenweit aus dem Rezeptbuch.", 0.85, 0.85, 0.80, true)
-        GameTooltip:Show()
-    end)
-    row.removeBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
     row:SetScript("OnEnter", ShowRowTooltip)
     row:SetScript("OnLeave", function()
         GameTooltip:Hide()
@@ -1996,9 +1179,6 @@ local function GetRow(index)
             if type(ChatEdit_InsertLink) == "function" then
                 ChatEdit_InsertLink(BuildLink(self.entryId, self.entryKind, self.entryName))
             end
-            return
-        end
-        if wishlistMode then
             return
         end
         if not manageMode then
@@ -2029,167 +1209,7 @@ RefreshList = function()
     if profDropdown then
         profDropdown:SetValue(selectedCategory)
     end
-    if wishProfDropdown then
-        wishProfDropdown:SetValue(wishProfCategory)
-    end
-
-    local isCurator = IsOwnCurator()
-    local own = OwnName()
-    local hasProf = RB:HasProfessionIn(selectedCategory)
-    local wishCount = RB:WishlistCount()
-
-    if wishlistBtn then
-        wishlistBtn.label:SetText(wishCount > 0 and string.format("Wunschliste (%d)", wishCount) or "Wunschliste")
-        StyleFlat(wishlistBtn, wishlistMode)
-        if not wishlistMode and wishCount > 0 then
-            wishlistBtn.label:SetTextColor(0.96, 0.90, 0.60)
-            wishlistBtn.bottomBorder:SetVertexColor(0.66, 0.70, 0.58, 1)
-        end
-    end
-
-    if wishlistMode then
-        manageMode = false
-        StyleFlat(onlyMineBtn, false)
-        onlyMineBtn:SetAlpha(0.4)
-        manageBtn:SetAlpha(hasProf and 1 or 0.4)
-        StyleFlat(manageBtn, false)
-
-        local wishFilterActive = PROF_SET[selectedCategory] == true or (searchQuery or "") ~= ""
-        StyleFlat(showAllBtn, not wishFilterActive)
-
-        if wishAddBar then
-            wishAddBar:Show()
-        end
-        if addBar then
-            addBar:Hide()
-        end
-        if hintLine then
-            hintLine:Hide()
-        end
-
-        headerCheck:Hide()
-        headerCheckMark:Hide()
-        headerName:ClearAllPoints()
-        headerName:SetPoint("LEFT", headerRowFrame, "LEFT", 10, 0)
-        headerName:SetText("Vorgeschlagenes Rezept")
-
-        headerProf:ClearAllPoints()
-        headerProf:SetPoint("RIGHT", headerRowFrame, "RIGHT", -294, 0)
-        headerProf:SetWidth(116)
-        headerProf:SetJustifyH("RIGHT")
-        headerProf:Show()
-
-        headerCrafters:ClearAllPoints()
-        headerCrafters:SetPoint("RIGHT", headerRowFrame, "RIGHT", -162, 0)
-        headerCrafters:SetWidth(124)
-        headerCrafters:SetJustifyH("RIGHT")
-        headerCrafters:SetWordWrap(false)
-        headerCrafters:SetText("Vorgeschlagen von")
-
-        headerZone:ClearAllPoints()
-        headerZone:SetPoint("RIGHT", headerRowFrame, "RIGHT", -12, 0)
-        headerZone:SetWidth(140)
-        headerZone:SetJustifyH("RIGHT")
-        headerZone:SetText(isCurator and "Aktion" or "Status")
-        headerZone:Show()
-
-        local all, list = BuildWishlistEntries()
-        shownList = list
-        local statusLine
-        if wishFilterActive then
-            statusLine = string.format("Wunschliste: %d von %d Vorschlägen", #list, #all)
-        elseif #all == 1 then
-            statusLine = "Wunschliste: 1 offener Vorschlag"
-        else
-            statusLine = string.format("Wunschliste: %d offene Vorschläge", #all)
-        end
-        ns.UI:SetHeaderStats("recipebook", statusLine)
-
-        local roster = ns:GetRoster()
-        local classes = roster and roster.class or {}
-
-        for _, row in ipairs(rowPool) do
-            row:Hide()
-        end
-        for index, item in ipairs(list) do
-            local row = GetRow(index)
-            row.entryId, row.entryKind, row.entryName, row.entryCat = item.id, item.kind, item.name, item.cat
-            row.entryCooldown, row.entryCustom, row.entryBy, row.entryApprovedBy = nil, false, item.by, nil
-            row.entryWishlist = true
-
-            row.icon:SetTexture(IconFor(item.id, item.kind))
-            row.name:SetText(item.name)
-            row.name:SetTextColor(0.93, 0.94, 0.89)
-            row.iconBorder:SetVertexColor(0.66, 0.70, 0.58, 0.90)
-
-            row.check:Hide()
-            row.checkMark:Hide()
-            row.knownTex:Hide()
-            row.zone:Hide()
-            row.removeBtn:Hide()
-            row.bg:SetVertexColor(0.30, 0.55, 0.30, 0)
-            row.iconBorder:ClearAllPoints()
-            row.iconBorder:SetPoint("LEFT", row, "LEFT", 10, 0)
-
-            row.prof:ClearAllPoints()
-            row.prof:SetPoint("RIGHT", row, "RIGHT", -294, 0)
-            row.prof:SetWidth(116)
-            row.prof:SetText(CategoryLabel(item.cat))
-            row.prof:Show()
-
-            row.crafters:ClearAllPoints()
-            row.crafters:SetPoint("RIGHT", row, "RIGHT", -162, 0)
-            row.crafters:SetWidth(124)
-            if item.by ~= "" then
-                local cr, cg, cb = ns:GetClassColor(classes[item.by], nil, 0.87, 0.89, 0.83)
-                row.crafters:SetText(item.by)
-                row.crafters:SetTextColor(cr, cg, cb)
-            else
-                row.crafters:SetText("?")
-                row.crafters:SetTextColor(0.50, 0.52, 0.48)
-            end
-
-            row.name:ClearAllPoints()
-            row.name:SetPoint("LEFT", row.icon, "RIGHT", 10, 0)
-            row.name:SetPoint("RIGHT", row.prof, "LEFT", -8, 0)
-
-            if isCurator then
-                row.approveBtn:Show()
-                row.rejectBtn.label:SetText("Ablehnen")
-                row.rejectBtn:SetWidth(68)
-                row.rejectBtn:Show()
-                row.wishStatus:Hide()
-            elseif own ~= "" and item.by == own then
-                row.approveBtn:Hide()
-                row.rejectBtn.label:SetText("Zurückziehen")
-                row.rejectBtn:SetWidth(96)
-                row.rejectBtn:Show()
-                row.wishStatus:Hide()
-            else
-                row.approveBtn:Hide()
-                row.rejectBtn:Hide()
-                row.wishStatus:SetText("Offen")
-                row.wishStatus:Show()
-            end
-
-            row:Show()
-        end
-        scrollChild:SetHeight(math.max(1, #list * ROW_H))
-
-        if #list == 0 then
-            if #all == 0 then
-                emptyText:SetText("Die Wunschliste ist leer. Fehlende Rezepte können oben per Rezeptlink vorgeschlagen werden.")
-            else
-                emptyText:SetText("Keine Treffer.")
-            end
-            emptyText:Show()
-        else
-            emptyText:Hide()
-        end
-        return
-    end
-
-    local hasProfForFilter = hasProf
+    local hasProfForFilter = RB:HasProfessionIn(selectedCategory)
     StyleFlat(onlyMineBtn, onlyMine and hasProfForFilter)
     onlyMineBtn:SetAlpha(hasProfForFilter and 1 or 0.4)
     local filterActive = crafterFilter ~= nil or (onlyMine and hasProfForFilter) or (searchQuery or "") ~= ""
@@ -2197,51 +1217,30 @@ RefreshList = function()
 
     local isNpc = selectedCategory == "npc"
     local isAll = selectedCategory == "all"
-    headerProf:ClearAllPoints()
-    headerProf:SetPoint("RIGHT", headerRowFrame, "RIGHT", -218, 0)
-    headerProf:SetWidth(140)
-    headerProf:SetJustifyH("RIGHT")
     headerProf:SetShown(isAll)
-
+    headerCrafters:SetText(isNpc and "NPC" or "Handwerker")
     headerCrafters:ClearAllPoints()
     headerCrafters:SetPoint("RIGHT", headerRowFrame, "RIGHT", isNpc and -172 or -12, 0)
-    headerCrafters:SetWidth(isNpc and 250 or 200)
-    headerCrafters:SetJustifyH("RIGHT")
-    headerCrafters:SetWordWrap(false)
-    headerCrafters:SetText(isNpc and "NPC" or "Handwerker")
-
-    headerZone:ClearAllPoints()
-    headerZone:SetPoint("RIGHT", headerRowFrame, "RIGHT", -12, 0)
-    headerZone:SetWidth(150)
-    headerZone:SetJustifyH("RIGHT")
-    headerZone:SetText("Ort")
     headerZone:SetShown(isNpc)
 
     local all, list = BuildEntries()
+    local hasProf = RB:HasProfessionIn(selectedCategory)
     shownList = list
-    local markableCount = 0
-    local allMarked = true
+    local allMarked = #list > 0
     for _, item in ipairs(list) do
         -- nur Rezepte zählen, die man markieren kann (bei "Alle Berufe" fehlen evtl. Berufe)
-        if RB:CanMark(item.id) then
-            markableCount = markableCount + 1
-            if not RB:IsKnownByMe(item.id) then
-                allMarked = false
-                break
-            end
+        if not RB:IsKnownByMe(item.id) and RB:CanMark(item.id) then
+            allMarked = false
+            break
         end
     end
-    allMarked = markableCount > 0 and allMarked
     if not hasProf then
         manageMode = false
     end
     manageBtn:SetAlpha(hasProf and 1 or 0.4)
     StyleFlat(manageBtn, manageMode)
-    -- Im Verwalten-Modus: Rezepte hinzufügen (Import / Wunsch-Link) statt der Hinweiszeile
+    -- Im Verwalten-Modus: Rezepte hinzufügen (Import / Link) statt der Hinweiszeile
     local showAdd = manageMode and hasProf
-    if wishAddBar then
-        wishAddBar:Hide()
-    end
     if addBar then
         addBar:SetShown(showAdd and true or false)
     end
@@ -2252,15 +1251,19 @@ RefreshList = function()
     headerCheck:SetShown(manageMode)
     headerCheckMark:SetShown(manageMode and allMarked)
     headerName:ClearAllPoints()
-    headerName:SetPoint("LEFT", headerRowFrame, "LEFT", manageMode and 44 or 10, 0)
-    headerName:SetText("Rezept")
+    headerName:SetPoint("LEFT", headerCheck:GetParent(), "LEFT", manageMode and 44 or 10, 0)
     local ids = {}
     for _, item in ipairs(all) do
         ids[#ids + 1] = item.id
     end
     local mine = RB:CountKnownByMe(ids)
 
-    local label = CategoryLabel(selectedCategory)
+    local label = selectedCategory
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.key == selectedCategory then
+            label = cat.label
+        end
+    end
     local statusLine
     if filterActive then
         statusLine = string.format("%s: %d von %d Rezepten", label, #list, #all)
@@ -2290,15 +1293,6 @@ RefreshList = function()
         local known = RB:IsKnownByMe(item.id)
         row.entryId, row.entryKind, row.entryName, row.entryCat = item.id, item.kind, item.name, item.cat
         row.entryCooldown = CooldownText(item.cooldown)
-        row.entryCustom = item.custom == true
-        row.entryBy = item.by
-        row.entryApprovedBy = item.approvedBy
-        row.entryWishlist = false
-
-        row.approveBtn:Hide()
-        row.rejectBtn:Hide()
-        row.wishStatus:Hide()
-
         row.icon:SetTexture(IconFor(item.id, item.kind))
         if row.entryCooldown then
             row.name:SetText(item.name .. " |cff9aa28e(" .. row.entryCooldown .. ")|r")
@@ -2313,17 +1307,12 @@ RefreshList = function()
             row.name:SetTextColor(0.87, 0.89, 0.83)
             row.iconBorder:SetVertexColor(0.29, 0.33, 0.31, 1)
         end
-        local canMark = RB:CanMark(item.id)
         row.check:SetShown(manageMode)
-        row.check:SetAlpha(canMark and 1 or 0.25)
         row.checkMark:SetShown(manageMode and known)
         row.knownTex:SetShown(known and not manageMode)
         row.iconBorder:ClearAllPoints()
         row.iconBorder:SetPoint("LEFT", row, "LEFT", manageMode and 42 or 10, 0)
         row.bg:SetVertexColor(0.30, 0.55, 0.30, known and 0.12 or 0)
-
-        local showRemove = (not isNpc) and row.entryCustom and isCurator
-        row.removeBtn:SetShown(showRemove)
 
         local crafters = RB:GetCrafters(item.id)
         local onlineCount = 0
@@ -2332,24 +1321,13 @@ RefreshList = function()
                 onlineCount = onlineCount + 1
             end
         end
-        local crafterRight = isNpc and -172 or (showRemove and -34 or -12)
         row.crafters:ClearAllPoints()
-        row.crafters:SetPoint("RIGHT", row, "RIGHT", crafterRight, 0)
+        row.crafters:SetPoint("RIGHT", row, "RIGHT", isNpc and -172 or -12, 0)
         row.crafters:SetWidth(isNpc and 250 or 200)
         row.zone:SetShown(isNpc)
-
-        row.prof:ClearAllPoints()
-        row.prof:SetPoint("RIGHT", row, "RIGHT", showRemove and -240 or -218, 0)
-        row.prof:SetWidth(showRemove and 130 or 140)
         row.prof:SetShown(isAll)
-
         row.knownTex:ClearAllPoints()
         row.knownTex:SetPoint("RIGHT", isAll and row.prof or row.crafters, "LEFT", -6, 0)
-
-        row.name:ClearAllPoints()
-        row.name:SetPoint("LEFT", row.icon, "RIGHT", 10, 0)
-        row.name:SetPoint("RIGHT", row.knownTex, "LEFT", -6, 0)
-
         if isAll then
             row.prof:SetText(CategoryLabel(item.cat))
         end
@@ -2402,10 +1380,21 @@ local PROF_BY_NAME = {
     ["Lederverarbeitung"] = "leatherworking", ["Leatherworking"] = "leatherworking",
     ["Schneiderei"] = "tailoring", ["Tailoring"] = "tailoring",
     ["Kochkunst"] = "cooking", ["Kochen"] = "cooking", ["Cooking"] = "cooking",
+    ["Bergbau"] = "mining", ["Verhüttung"] = "mining", ["Schmelzen"] = "mining", ["Mining"] = "mining", ["Smelting"] = "mining",
 }
 
-local Msg = CatalogMsg
-local ProfLabel = CatLabel
+local function Msg(text)
+    print("|cffa8b394Aeternum|r: " .. text)
+end
+
+local function ProfLabel(key)
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.key == key then
+            return cat.label
+        end
+    end
+    return tostring(key)
+end
 
 -- Rezeptlink -> id, Art ("spell"/"item"), Name; nil wenn es kein Rezept-/Gegenstandslink ist
 local function ParseRecipeLink(link)
@@ -2441,6 +1430,25 @@ local function FrameShown(name)
     return type(f) == "table" and type(f.IsShown) == "function" and f:IsShown()
 end
 
+-- Merkt sich, ob ein Berufefenster offen ist (Ereignisse), zusätzlich zur Sichtbarkeit der Standardfenster
+local windowOpen = { trade = false, craft = false }
+do
+    local f = CreateFrame("Frame")
+    local map = {
+        TRADE_SKILL_SHOW = { "trade", true }, TRADE_SKILL_CLOSE = { "trade", false },
+        CRAFT_SHOW = { "craft", true }, CRAFT_CLOSE = { "craft", false },
+    }
+    for event in pairs(map) do
+        pcall(f.RegisterEvent, f, event)
+    end
+    f:SetScript("OnEvent", function(_, event)
+        local m = map[event]
+        if m then
+            windowOpen[m[1]] = m[2]
+        end
+    end)
+end
+
 local function IsOtherTradeSkill()
     if type(IsTradeSkillLinked) == "function" and IsTradeSkillLinked() then
         return true
@@ -2466,29 +1474,36 @@ local function ProfKeyFrom(candidates)
     return nil, candidates[1]
 end
 
+-- Welche ID gilt für ein Rezept aus dem Berufefenster? Steht es schon in der Datenbank (als Spell- oder als
+-- Item-ID), wird genau dieser Eintrag genommen, damit nichts doppelt entsteht. Sonst die ID des hergestellten
+-- Gegenstands, und nur ohne Gegenstand die Spell-ID.
+local function InDatabase(id)
+    return id ~= nil and (CategoryOf(id) ~= nil or (type(ns.NPCEnchants) == "table" and ns.NPCEnchants[id] ~= nil))
+end
+
 local function Fetcher(getLink, getItemLink, getName, isHeader)
     return function(i)
         local name, a, b = getName(i)
         if name and not isHeader(a, b) then
-            local itemId, spellId
+            local iid, ikind, iname, sid, skind, sname
             if getItemLink then
-                local id, kind = ParseRecipeLink(getItemLink(i))
-                if kind == "item" then
-                    itemId = id
-                elseif kind == "spell" then
-                    spellId = id
-                end
+                iid, ikind, iname = ParseRecipeLink(getItemLink(i))
             end
             if getLink then
-                local id, kind = ParseRecipeLink(getLink(i))
-                if kind == "item" and not itemId then
-                    itemId = id
-                elseif kind == "spell" and not spellId then
-                    spellId = id
-                end
+                sid, skind, sname = ParseRecipeLink(getLink(i))
             end
-            if itemId or spellId then
-                return { itemId = itemId, spellId = spellId }
+            local id, kind, linkName
+            if InDatabase(sid) then
+                id, kind, linkName = sid, skind, sname
+            elseif InDatabase(iid) then
+                id, kind, linkName = iid, ikind, iname
+            elseif iid then
+                id, kind, linkName = iid, ikind, iname
+            else
+                id, kind, linkName = sid, skind, sname
+            end
+            if id then
+                return { id = id, kind = kind, name = kind == "spell" and SpellName(id, linkName or name) or (linkName or name) }
             end
         end
         return nil
@@ -2499,7 +1514,7 @@ local function HeaderType(t)
     return t == "header" or t == "subheader"
 end
 
--- Berufefenster lesen. Rückgabe: Beruf, Anzahl Zeilen, fetch(i) -> {itemId, spellId} oder nil (Kopfzeile/ungültig);
+-- Berufefenster lesen. Rückgabe: Beruf, Anzahl Zeilen, fetch(i) -> {id, kind, name} oder nil (Kopfzeile/ungültig);
 -- bei Fehler nil, nil, Fehlertext. Gelesen wird zeilenweise in kleinen Häppchen (siehe ImportFromWindow).
 local function ReadProfessionWindow()
     local diag = {}
@@ -2522,9 +1537,7 @@ local function ReadProfessionWindow()
         return key, count, Fetcher(GetTradeSkillRecipeLink, GetTradeSkillItemLink, function(i)
             local name, t = GetTradeSkillInfo(i)
             return name, t
-        end, HeaderType), function()
-            return windowOpen.trade or FrameShown("TradeSkillFrame")
-        end
+        end, HeaderType)
     end
     -- 2) altes Verzauberkunst-Fenster (Craft)
     local craftOpen = windowOpen.craft or FrameShown("CraftFrame")
@@ -2538,12 +1551,10 @@ local function ReadProfessionWindow()
         if type(ExpandCraftSkillLine) == "function" then
             pcall(ExpandCraftSkillLine, 0)
         end
-        return key, GetNumCrafts() or 0, Fetcher(nil, GetCraftItemLink, function(i)
+        return key, GetNumCrafts() or 0, Fetcher(type(GetCraftRecipeLink) == "function" and GetCraftRecipeLink or nil, GetCraftItemLink, function(i)
             local name, _, t = GetCraftInfo(i)
             return name, t
-        end, HeaderType), function()
-            return windowOpen.craft or FrameShown("CraftFrame")
-        end
+        end, HeaderType)
     end
     -- 3) neues Berufefenster (C_TradeSkillUI)
     local ui = type(C_TradeSkillUI) == "table" and C_TradeSkillUI or nil
@@ -2583,10 +1594,11 @@ local function ReadProfessionWindow()
                 if type(id) ~= "number" then
                     return nil
                 end
-                local learned
+                local name, learned
                 if type(ui.GetRecipeInfo) == "function" then
                     local ok, info = pcall(ui.GetRecipeInfo, id)
                     if ok and type(info) == "table" then
+                        name = info.name
                         learned = info.learned
                     end
                 end
@@ -2594,17 +1606,7 @@ local function ReadProfessionWindow()
                 if learned ~= true then
                     return { unlearned = true }
                 end
-                local itemId
-                if type(ui.GetRecipeItemLink) == "function" then
-                    local okL, link = pcall(ui.GetRecipeItemLink, id)
-                    if okL and link then
-                        local pId, pKind = ParseRecipeLink(link)
-                        if pKind == "item" then
-                            itemId = pId
-                        end
-                    end
-                end
-                return { itemId = itemId, spellId = id }
+                return { id = id, kind = "spell", name = SpellName(id, name) or name }
             end
         end
     end
@@ -2619,10 +1621,9 @@ local function WarnTooMany()
 end
 
 -- Der Import läuft in kleinen Häppchen über mehrere Frames, damit der Client nicht hängt:
--- je Durchlauf nur bekannte Rezepte abgleichen, danach einmal speichern, senden und die Liste neu zeichnen.
+-- je Durchlauf nur wenige Rezepte lesen/eintragen, danach einmal speichern, senden und die Liste neu zeichnen.
 -- Nach Import/Hinzufügen: nur meine Rezepte des betroffenen Berufs anzeigen
 local function ShowMineOf(key)
-    wishlistMode = false
     selectedCategory = key
     onlyMine = true
     crafterFilter = nil
@@ -2638,6 +1639,7 @@ end
 
 local IMPORT_CHUNK = 12      -- Rezepte pro Durchlauf
 local IMPORT_INTERVAL = 0.05 -- Sekunden zwischen den Durchläufen
+local SEND_CHUNK = 60        -- IDs pro Sendedurchlauf (Nachrichten laufen zusätzlich über die Sync-Warteschlange)
 local importJob, importFrame
 
 local function FinishImport(job)
@@ -2645,14 +1647,26 @@ local function FinishImport(job)
     if importFrame then
         importFrame:SetScript("OnUpdate", nil)
     end
-    if #job.ids > 0 then
-        RB:SetKnownMany(job.ids, true)
+    table.sort(job.fresh)
+    -- Neue Rezepte in Etappen an die Gilde schicken (jede Etappe landet gedrosselt in der Sync-Warteschlange)
+    local pos, delay = 1, 0
+    while pos <= #job.fresh do
+        local part = {}
+        for i = pos, math.min(pos + SEND_CHUNK - 1, #job.fresh) do
+            part[#part + 1] = job.fresh[i]
+        end
+        pos = pos + SEND_CHUNK
+        if delay == 0 then
+            SendMeta(part, "GUILD")
+        elseif ns.Sync and ns.Sync.After then
+            ns.Sync:After(delay, function()
+                SendMeta(part, "GUILD")
+            end)
+        end
+        delay = delay + 1
     end
-    if job.skipped > 0 then
-        Msg(string.format("%s: %d bekannte Rezepte aus dem Rezeptbuch aktiviert (%d weitere ignoriert – fehlende einzelne Rezepte können per Link auf die Wunschliste gesetzt werden).", ProfLabel(job.key), #job.ids, job.skipped))
-    else
-        Msg(string.format("%s: %d bekannte Rezepte aus dem Rezeptbuch aktiviert.", ProfLabel(job.key), #job.ids))
-    end
+    RB:SetKnownMany(job.ids, true)
+    Msg(string.format("%s: %d Rezepte importiert.", ProfLabel(job.key), #job.ids))
     WarnTooMany()
     ShowMineOf(job.key)
     RefreshList()
@@ -2663,40 +1677,28 @@ local function ImportStep(_, elapsed)
     if not job then
         return
     end
-    if job.isOpen and not job.isOpen() then
-        importJob = nil
-        if importFrame then
-            importFrame:SetScript("OnUpdate", nil)
-        end
-        Msg(string.format("%s: Berufefenster wurde geschlossen – Import abgebrochen.", ProfLabel(job.key)))
-        return
-    end
     job.wait = job.wait + (elapsed or 0)
     if job.wait < IMPORT_INTERVAL then
         return
     end
     job.wait = 0
     local last = math.min(job.pos + IMPORT_CHUNK - 1, job.total)
-    local section = type(ns.Recipes) == "table" and ns.Recipes[job.key] or nil
     for i = job.pos, last do
         local rec = job.fetch(i)
         if rec and rec.unlearned then
             job.unlearned = job.unlearned + 1
         elseif rec then
             job.read = job.read + 1
-            local matchedId
-            if rec.itemId and type(section) == "table" and section[rec.itemId] then
-                matchedId = rec.itemId
-            elseif rec.spellId and type(section) == "table" and section[rec.spellId] then
-                matchedId = rec.spellId
-            end
-            if matchedId then
-                if not job.seen[matchedId] then
-                    job.seen[matchedId] = true
-                    job.ids[#job.ids + 1] = matchedId
-                end
+            local status, have = RB:AddCustom(rec.id, job.key, rec.kind, rec.name, OwnName())
+            if status == "new" then
+                job.isNew = job.isNew + 1
+                job.fresh[#job.fresh + 1] = rec.id
+                job.ids[#job.ids + 1] = rec.id
+            elseif status == "exists" and have == job.key then
+                job.known = job.known + 1
+                job.ids[#job.ids + 1] = rec.id
             else
-                job.skipped = job.skipped + 1
+                job.other = job.other + 1
             end
         end
     end
@@ -2711,7 +1713,7 @@ local function ImportFromWindow()
         Msg("Der Import läuft noch.")
         return
     end
-    local key, total, fetch, isOpen = ReadProfessionWindow()
+    local key, total, fetch = ReadProfessionWindow()
     if not key then
         Msg(fetch or "Berufefenster konnte nicht gelesen werden.") -- Fehlertext (3. Rückgabewert)
         return
@@ -2724,7 +1726,7 @@ local function ImportFromWindow()
         Msg("Im Berufefenster wurden keine Rezepte gefunden.")
         return
     end
-    importJob = { key = key, total = total, fetch = fetch, isOpen = isOpen, pos = 1, wait = 0, read = 0, unlearned = 0, skipped = 0, seen = {}, ids = {} }
+    importJob = { key = key, total = total, fetch = fetch, pos = 1, wait = 0, read = 0, unlearned = 0, isNew = 0, known = 0, other = 0, ids = {}, fresh = {} }
     if not importFrame then
         importFrame = CreateFrame("Frame")
     end
@@ -2748,69 +1750,23 @@ local function AddFromLink(text)
         return false
     end
     local name = kind == "spell" and SpellName(id, linkName) or linkName
-    local displayName = name or tostring(id)
-    local have = CategoryOf(id)
-    if have == cat then
-        RB:SetKnown(id, true)
-        Msg(string.format("%s: %s steht bereits im Rezeptbuch und wurde für dich aktiviert.", ProfLabel(cat), displayName))
-        WarnTooMany()
-        ShowMineOf(cat)
-        RefreshList()
-        return true
-    elseif have ~= nil or IsStaticRecipe(id) then
-        local conflictCat = have or (type(ns.NPCEnchants) == "table" and ns.NPCEnchants[id] and "npc") or "unbekannt"
-        Msg("Dieses Rezept gehört bereits zu einem anderen Bereich (" .. ProfLabel(conflictCat) .. ").")
-        return false
-    end
-
-    local status, wishCat = RB:SuggestWishlist(id, cat, kind, displayName)
+    local status, have = RB:AddCustom(id, cat, kind, name or tostring(id), OwnName())
     if status == "new" then
-        local extra = IsOwnCurator() and " Öffne „Wunschliste“ zum Freigeben." or " Ein Kurator kann es jetzt freigeben."
-        Msg(string.format("%s: „%s“ wurde auf die Wunschliste gesetzt.%s", ProfLabel(cat), displayName, extra))
-        RefreshList()
-        return true
-    elseif status == "wish_exists" then
-        Msg(string.format("%s steht bereits auf der Wunschliste (%s).", displayName, ProfLabel(wishCat)))
+        SendMeta({ id }, "GUILD")
+    elseif status == "conflict" or (status == "exists" and have ~= cat) then
+        Msg("Diese ID gehört schon zu einem anderen Eintrag (" .. ProfLabel(have) .. "). Es wurde nichts hinzugefügt.")
         return false
-    elseif status == "full" then
-        Msg("Die Wunschliste ist voll.")
+    elseif status ~= "exists" then
+        Msg("Das Rezept konnte nicht hinzugefügt werden.")
         return false
     end
-    Msg("Das Rezept konnte nicht auf die Wunschliste gesetzt werden.")
-    return false
-end
-
-local function SubmitWishlistLink(text)
-    local id, kind, linkName = ParseRecipeLink(text)
-    if not id then
-        Msg("Kein Rezeptlink erkannt. Klicke mit Shift auf ein Rezept (Berufefenster oder Chat), während das Feld aktiv ist.")
-        return false
-    end
-    local cat = wishProfCategory
-    if not PROF_SET[cat] then
-        Msg("Wähle links zuerst den Beruf für das Rezept aus.")
-        return false
-    end
-    local name = kind == "spell" and SpellName(id, linkName) or linkName
-    local displayName = name or tostring(id)
-    local status, resCat = RB:SuggestWishlist(id, cat, kind, displayName)
-    if status == "new" then
-        local extra = IsOwnCurator() and " Du kannst es direkt in der Liste freigeben." or " Ein Kurator kann es jetzt freigeben."
-        Msg(string.format("%s: „%s“ wurde auf die Wunschliste gesetzt.%s", ProfLabel(cat), displayName, extra))
-        RefreshList()
-        return true
-    elseif status == "exists" then
-        Msg(string.format("%s steht bereits im Rezeptbuch (%s).", displayName, ProfLabel(resCat)))
-        return false
-    elseif status == "wish_exists" then
-        Msg(string.format("%s steht bereits auf der Wunschliste (%s).", displayName, ProfLabel(resCat)))
-        return false
-    elseif status == "full" then
-        Msg("Die Wunschliste ist voll.")
-        return false
-    end
-    Msg("Das Rezept konnte nicht vorgeschlagen werden.")
-    return false
+    RB:SetKnown(id, true)
+    Msg(string.format("%s: %s ist jetzt %s und für dich aktiviert.", ProfLabel(cat), name or tostring(id),
+        status == "new" and "neu in der Datenbank" or "schon in der Datenbank"))
+    WarnTooMany()
+    ShowMineOf(cat)
+    RefreshList()
+    return true
 end
 
 -- Shift+Klick auf Rezepte fügt den Link ins aktive Linkfeld ein
@@ -2819,16 +1775,8 @@ local function InstallLinkHook()
         return
     end
     local function Insert(text)
-        if type(text) ~= "string" then
-            return
-        end
-        for _, box in ipairs({ linkBox, wishLinkBox }) do
-            if box and box:HasFocus() then
-                if not (box:GetText() or ""):find(text, 1, true) then
-                    box:Insert(text)
-                end
-                break
-            end
+        if linkBox and type(text) == "string" and linkBox:HasFocus() and not (linkBox:GetText() or ""):find(text, 1, true) then
+            linkBox:Insert(text)
         end
     end
     if type(ChatEdit_InsertLink) == "function" then
@@ -2839,6 +1787,29 @@ local function InstallLinkHook()
     end
 end
 
+-- Nachgeladene Gegenstandsnamen: Liste kurz danach aktualisieren
+do
+    local f = CreateFrame("Frame")
+    pcall(f.RegisterEvent, f, "GET_ITEM_INFO_RECEIVED")
+    local wait
+    f:SetScript("OnEvent", function()
+        if namesPending and rootFrame and rootFrame:IsVisible() then
+            wait = 0.6
+        end
+    end)
+    f:SetScript("OnUpdate", function(_, elapsed)
+        if wait then
+            wait = wait - (elapsed or 0)
+            if wait <= 0 then
+                wait = nil
+                if rootFrame and rootFrame:IsVisible() then
+                    RefreshList()
+                end
+            end
+        end
+    end)
+end
+
 local function Build(parent)
     rootFrame = parent
 
@@ -2846,14 +1817,9 @@ local function Build(parent)
     parent:HookScript("OnHide", function()
         crafterFilter = nil
         manageMode = false -- Verwalten wird beim Verlassen des Rezeptbuchs geschlossen
-        wishlistMode = false
         if linkBox then
             linkBox:SetText("")
             linkBox:ClearFocus()
-        end
-        if wishLinkBox then
-            wishLinkBox:SetText("")
-            wishLinkBox:ClearFocus()
         end
     end)
 
@@ -2864,7 +1830,7 @@ local function Build(parent)
     searchLabel:SetTextColor(0.87, 0.89, 0.83)
 
     searchBox = CreateFrame("EditBox", "AeternumRecipeBookSearchBox", parent, "InputBoxTemplate")
-    searchBox:SetSize(140, 24)
+    searchBox:SetSize(160, 24)
     searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 8, 0)
     searchBox:SetAutoFocus(false)
     searchBox:SetMaxLetters(50)
@@ -2876,10 +1842,8 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
-    local searchClearBtn = ns.UI:AttachSearchClearButton(searchBox)
-
     -- Berufe (inkl. NPC) als Auswahlfeld direkt neben dem Suchfeld
-    profDropdown = ns.UI:CreateDropdown(parent, 160, "Beruf wählen", selectedCategory, function()
+    profDropdown = ns.UI:CreateDropdown(parent, 170, "Beruf wählen", selectedCategory, function()
         local opts = {}
         for _, cat in ipairs(CATEGORIES) do
             local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[cat.key] or nil
@@ -2891,33 +1855,29 @@ local function Build(parent)
             return
         end
         selectedCategory = key
-        if wishlistMode and PROF_SET[key] then
-            wishProfCategory = key
-        end
         if scrollFrame then
             scrollFrame:SetVerticalScroll(0)
         end
         RefreshList()
     end, true)
-    profDropdown:SetPoint("LEFT", searchClearBtn, "RIGHT", 6, 0)
+    profDropdown:SetPoint("LEFT", searchBox, "RIGHT", 10, 0)
 
-    onlyMineBtn = MakeFlatButton(parent, "Nur meine", 82)
-    onlyMineBtn:SetPoint("LEFT", profDropdown, "RIGHT", 6, 0)
+    onlyMineBtn = MakeFlatButton(parent, "Nur meine", 90)
+    onlyMineBtn:SetPoint("LEFT", profDropdown, "RIGHT", 8, 0)
     onlyMineBtn:SetScript("OnClick", function()
-        if wishlistMode or not RB:HasProfessionIn(selectedCategory) then
+        if not RB:HasProfessionIn(selectedCategory) then
             return
         end
         onlyMine = not onlyMine
         RefreshList()
     end)
 
-    manageBtn = MakeFlatButton(parent, "Verwalten", 82)
+    manageBtn = MakeFlatButton(parent, "Verwalten", 90)
     manageBtn:SetPoint("LEFT", onlyMineBtn, "RIGHT", 6, 0)
     manageBtn:SetScript("OnClick", function()
         if not RB:HasProfessionIn(selectedCategory) then
             return
         end
-        wishlistMode = false
         manageMode = not manageMode
         if manageMode then
             -- beim Verwalten Handwerker-Filter und Suche zurücksetzen ("Nur meine" bleibt)
@@ -2937,13 +1897,10 @@ local function Build(parent)
         GameTooltip:Hide()
     end)
 
-    showAllBtn = MakeFlatButton(parent, "Alle anzeigen", 94)
+    showAllBtn = MakeFlatButton(parent, "Alle anzeigen", 100)
     showAllBtn:SetPoint("LEFT", manageBtn, "RIGHT", 6, 0)
     StyleFlat(showAllBtn, false)
     showAllBtn:SetScript("OnClick", function()
-        if wishlistMode then
-            selectedCategory = "all"
-        end
         crafterFilter = nil
         onlyMine = false
         searchQuery = ""
@@ -2953,33 +1910,6 @@ local function Build(parent)
             scrollFrame:SetVerticalScroll(0)
         end
         RefreshList()
-    end)
-
-    wishlistBtn = MakeFlatButton(parent, "Wunschliste", 124)
-    wishlistBtn:SetPoint("LEFT", showAllBtn, "RIGHT", 6, 0)
-    StyleFlat(wishlistBtn, false)
-    wishlistBtn:SetScript("OnClick", function()
-        wishlistMode = not wishlistMode
-        if wishlistMode then
-            manageMode = false
-            crafterFilter = nil
-            if PROF_SET[selectedCategory] then
-                wishProfCategory = selectedCategory
-            end
-        end
-        if scrollFrame then
-            scrollFrame:SetVerticalScroll(0)
-        end
-        RefreshList()
-    end)
-    wishlistBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Wunschliste", 1, 0.82, 0)
-        GameTooltip:AddLine("Fehlende Einzelrezepte vorschlagen. Gildenmeister, Offiziere, Raid-Leads und Gildenbanker können Vorschläge hier freigeben oder ablehnen.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    wishlistBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
     end)
 
     -- Info-Icon ganz rechts in der Filterzeile
@@ -3025,9 +1955,8 @@ local function Build(parent)
     infoText:SetText(table.concat({
         "Hier siehst du alle Rezepte der Berufe, die in Forever wichtig sind.",
         "",
-        "• Über „Verwalten“ markierst du, welche Rezepte du selbst kannst. Der Button „Aus Berufefenster importieren“ gleicht nur bereits im Rezeptbuch hinterlegte Rezepte ab.",
-        "• Fehlt ein einzelnes wichtiges Rezept, kann jedes Gildenmitglied es über „Wunschliste“ (oder direkt unter „Verwalten“) per Rezeptlink vorschlagen.",
-        "• Gildenmeister, Offiziere, Raid-Leads und Gildenbanker prüfen Vorschläge in der „Wunschliste“ und geben sie frei oder lehnen sie ab.",
+        "• Über „Verwalten“ markierst du, welche Rezepte du selbst kannst. Andere Spieler sehen nur die Rezepte, die du hier aktivierst.",
+        "• Fehlt ein Rezept, kannst du es unter „Verwalten“ aus deinem Berufefenster importieren oder per Rezeptlink hinzufügen. Jedes Rezept steht nur einmal in der Datenbank.",
         "• Ein Klick auf ein Rezept zeigt, wer in der Gilde es herstellen kann.",
         "• Shift+Klick fügt den Link in den Chat ein.",
         "• Bei Rezepten mit Abklingzeit (z. B. Transmutationen, Mondstoff) steht die Zeit in Klammern hinter dem Namen.",
@@ -3053,9 +1982,9 @@ local function Build(parent)
     hintLine:SetJustifyH("LEFT")
     hintLine:SetWordWrap(false)
     hintLine:SetTextColor(0.72, 0.77, 0.63)
-    hintLine:SetText("Handwerker können ihre Rezepte über „Verwalten“ aktivieren. Fehlende Einzelrezepte lassen sich über „Wunschliste“ vorschlagen.")
+    hintLine:SetText("Handwerker können die Rezepte, die andere Spieler sehen sollen, über „Verwalten“ aktivieren.")
 
-    -- Im Verwalten-Modus: kuratierter Abgleich & Einzelrezept auf Wunschliste
+    -- Im Verwalten-Modus: fehlende Rezepte hinzufügen
     addBar = CreateFrame("Frame", nil, parent)
     addBar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
     addBar:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
@@ -3067,26 +1996,26 @@ local function Build(parent)
     importBtn:SetScript("OnClick", ImportFromWindow)
     importBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Rezepte aus dem Berufefenster abgleichen", 1, 0.82, 0)
-        GameTooltip:AddLine("Öffne dein Berufefenster (z. B. Alchemie) und klicke hier. Alle gelernten Rezepte, die bereits im Rezeptbuch stehen, werden automatisch für dich aktiviert. Unbekannte Rezepte werden nicht hinzugefügt.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Rezepte aus dem Berufefenster", 1, 0.82, 0)
+        GameTooltip:AddLine("Öffne dein Berufefenster (z. B. Verzauberkunst) und klicke hier. Alle sichtbaren Rezepte kommen in die Datenbank, falls sie fehlen, und werden für dich aktiviert.", 0.85, 0.85, 0.80, true)
         GameTooltip:Show()
     end)
     importBtn:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
     local orLabel = addBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    orLabel:SetPoint("LEFT", importBtn, "RIGHT", 12, 0)
+    orLabel:SetPoint("LEFT", importBtn, "RIGHT", 14, 0)
     orLabel:SetText("oder Rezeptlink:")
     orLabel:SetTextColor(0.72, 0.77, 0.63)
     linkBox = CreateFrame("EditBox", "AeternumRecipeBookLinkBox", addBar, "InputBoxTemplate")
-    linkBox:SetSize(220, 24)
-    linkBox:SetPoint("LEFT", orLabel, "RIGHT", 10, 0)
+    linkBox:SetSize(190, 24)
+    linkBox:SetPoint("LEFT", orLabel, "RIGHT", 12, 0)
     linkBox:SetAutoFocus(false)
     linkBox:SetMaxLetters(400)
     linkBox:SetScript("OnEscapePressed", function(self)
         self:ClearFocus()
     end)
-    local addBtn = MakeFlatButton(addBar, "Auf Wunschliste", 124)
+    local addBtn = MakeFlatButton(addBar, "Hinzufügen", 90)
     StyleAction(addBtn)
     addBtn:SetPoint("LEFT", linkBox, "RIGHT", 6, 0)
     local function SubmitLink()
@@ -3099,75 +2028,13 @@ local function Build(parent)
     linkBox:SetScript("OnEnterPressed", SubmitLink)
     linkBox:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Rezeptlink prüfen / vorschlagen", 1, 0.82, 0)
-        GameTooltip:AddLine("Feld anklicken, dann mit Shift auf ein Rezept klicken (Berufefenster oder Chat). Steht es schon im Rezeptbuch, wird es für dich aktiviert; sonst landet es auf der Wunschliste.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Rezeptlink", 1, 0.82, 0)
+        GameTooltip:AddLine("Feld anklicken, dann mit Shift auf ein Rezept klicken (Berufefenster oder Chat). Der Beruf wird oben im Dropdown gewählt.", 0.85, 0.85, 0.80, true)
         GameTooltip:Show()
     end)
     linkBox:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
-
-    -- In der Wunschlisten-Ansicht: einzelnes Rezept vorschlagen (für alle Gildis)
-    wishAddBar = CreateFrame("Frame", nil, parent)
-    wishAddBar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
-    wishAddBar:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
-    wishAddBar:SetHeight(24)
-    wishAddBar:Hide()
-
-    local wishProfLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    wishProfLabel:SetPoint("LEFT", wishAddBar, "LEFT", 2, 0)
-    wishProfLabel:SetText("Beruf:")
-    wishProfLabel:SetTextColor(0.72, 0.77, 0.63)
-
-    wishProfDropdown = ns.UI:CreateDropdown(wishAddBar, 165, "Beruf wählen", wishProfCategory, function()
-        local opts = {}
-        for _, key in ipairs(PROFESSION_KEYS) do
-            local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[key] or nil
-            opts[#opts + 1] = { key = key, label = CategoryLabel(key), icon = (meta and meta.icon) or QUESTION }
-        end
-        return opts
-    end, function(key)
-        if key and PROF_SET[key] then
-            wishProfCategory = key
-        end
-    end, true)
-    wishProfDropdown:SetPoint("LEFT", wishProfLabel, "RIGHT", 8, 0)
-
-    local wishLinkLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    wishLinkLabel:SetPoint("LEFT", wishProfDropdown, "RIGHT", 12, 0)
-    wishLinkLabel:SetText("Rezeptlink:")
-    wishLinkLabel:SetTextColor(0.72, 0.77, 0.63)
-
-    wishLinkBox = CreateFrame("EditBox", "AeternumRecipeBookWishLinkBox", wishAddBar, "InputBoxTemplate")
-    wishLinkBox:SetSize(220, 24)
-    wishLinkBox:SetPoint("LEFT", wishLinkLabel, "RIGHT", 10, 0)
-    wishLinkBox:SetAutoFocus(false)
-    wishLinkBox:SetMaxLetters(400)
-    wishLinkBox:SetScript("OnEscapePressed", function(self)
-        self:ClearFocus()
-    end)
-
-    local wishAddBtn = MakeFlatButton(wishAddBar, "Vorschlagen", 105)
-    StyleAction(wishAddBtn)
-    wishAddBtn:SetPoint("LEFT", wishLinkBox, "RIGHT", 6, 0)
-    local function SubmitWish()
-        if SubmitWishlistLink(wishLinkBox:GetText() or "") then
-            wishLinkBox:SetText("")
-            wishLinkBox:ClearFocus()
-        end
-    end
-    wishAddBtn:SetScript("OnClick", SubmitWish)
-    wishLinkBox:SetScript("OnEnterPressed", SubmitWish)
-    wishLinkBox:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Rezept für die Wunschliste vorschlagen", 1, 0.82, 0)
-        GameTooltip:AddLine("Beruf auswählen, Feld anklicken und mit Shift auf ein einzelnes Rezept klicken (Chat, Berufefenster oder Auktionshaus). Jeder Gildi kann fehlende Rezepte vorschlagen.", 0.85, 0.85, 0.80, true)
-        GameTooltip:Show()
-    end)
-    wishLinkBox:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
     InstallLinkHook()
 
     -- Liste
@@ -3318,7 +2185,6 @@ function RB:ShowCategory(category)
             selectedCategory = category
         end
     end
-    wishlistMode = false
     crafterFilter = nil
     onlyMine = false
     searchQuery = ""
@@ -3345,7 +2211,6 @@ function RB:ShowCrafter(name, category)
             selectedCategory = category
         end
     end
-    wishlistMode = false
     crafterFilter = name
     onlyMine = (name == OwnName())
     searchQuery = ""
