@@ -1608,7 +1608,7 @@ local function MakeFlatButton(parent, text, width, height)
     hl:SetVertexColor(1, 1, 1, 0.08)
     hl:SetAllPoints(btn)
 
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     btn.label:SetText(text)
     return btn
@@ -1913,19 +1913,19 @@ local function GetRow(index)
     row.icon:SetPoint("CENTER", row.iconBorder, "CENTER", 0, 0)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
-    row.crafters = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.crafters = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.crafters:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     row.crafters:SetWidth(200)
     row.crafters:SetJustifyH("RIGHT")
     row.crafters:SetWordWrap(false)
 
-    row.zone = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.zone = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.zone:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     row.zone:SetWidth(150)
     row.zone:SetJustifyH("RIGHT")
     row.zone:SetWordWrap(false)
 
-    row.prof = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.prof = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.prof:SetPoint("RIGHT", row, "RIGHT", -218, 0)
     row.prof:SetWidth(140)
     row.prof:SetJustifyH("RIGHT")
@@ -1938,7 +1938,7 @@ local function GetRow(index)
     row.knownTex:SetPoint("RIGHT", row.crafters, "LEFT", -6, 0)
     row.knownTex:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
 
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.name = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.name:SetPoint("LEFT", row.icon, "RIGHT", 10, 0)
     row.name:SetPoint("RIGHT", row.knownTex, "LEFT", -6, 0)
     row.name:SetJustifyH("LEFT")
@@ -1987,7 +1987,7 @@ local function GetRow(index)
         GameTooltip:Hide()
     end)
 
-    row.wishStatus = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.wishStatus = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     row.wishStatus:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     row.wishStatus:SetWidth(140)
     row.wishStatus:SetJustifyH("RIGHT")
@@ -2527,6 +2527,170 @@ local function AddFromLink(text)
     return false
 end
 
+-- ---------------------------------------------------------------------------
+-- Berufefenster abgleichen
+--
+-- Liest die Rezepte des gerade geöffneten eigenen Berufefensters (Handwerk bzw. Verzauberkunst) und
+-- aktiviert nur die, die mit einem fest hinterlegten Rezept (lua\Recipes.lua) übereinstimmen.
+-- Es wird nichts neu angelegt und nichts auf die Wunschliste gesetzt. Zugeordnet wird ausschließlich
+-- über die ID des Rezeptlinks (Spell-ID) bzw. bei Gegenstands-Rezepten über die ID des hergestellten Gegenstands.
+
+local function LinkId(link, wanted)
+    if type(link) ~= "string" then
+        return nil
+    end
+    local linkType, idText = link:match("|H(%a+):(%d+)")
+    local id = tonumber(idText)
+    if not id or id < 1 then
+        return nil
+    end
+    if wanted == "spell" and (linkType == "enchant" or linkType == "spell") then
+        return id
+    end
+    if wanted == "item" and linkType == "item" then
+        return id
+    end
+    return nil
+end
+
+local function WindowShown(frame)
+    return type(frame) == "table" and type(frame.IsShown) == "function" and frame:IsShown() and true or false
+end
+
+local OTHER_WINDOW = "Das Fenster zeigt die Berufe eines anderen Spielers. Öffne dein eigenes Berufefenster."
+local NOT_READABLE = "Das Berufefenster lässt sich in diesem Client nicht auslesen."
+
+-- Liefert eine Liste { Rezeptlink, Gegenstandslink } je Rezept des offenen Fensters, oder nil und einen Grund
+local function ReadProfessionWindow()
+    local list = {}
+    if WindowShown(TradeSkillFrame) and type(GetNumTradeSkills) == "function" then
+        if type(IsTradeSkillLinked) == "function" and IsTradeSkillLinked() then
+            return nil, OTHER_WINDOW
+        end
+        if type(C_TradeSkillUI) == "table" and type(C_TradeSkillUI.IsTradeSkillGuild) == "function" and C_TradeSkillUI.IsTradeSkillGuild() then
+            return nil, OTHER_WINDOW
+        end
+        if type(GetTradeSkillRecipeLink) ~= "function" then
+            return nil, NOT_READABLE
+        end
+        -- eingeklappte Kategorien kurz aufklappen, danach wieder einklappen
+        local collapsed = {}
+        for i = 1, GetNumTradeSkills() do
+            local name, kind, _, isExpanded = GetTradeSkillInfo(i)
+            if kind == "header" and not isExpanded then
+                collapsed[name] = true
+            end
+        end
+        if next(collapsed) and type(ExpandTradeSkillSubClass) == "function" then
+            pcall(ExpandTradeSkillSubClass, 0)
+        end
+        for i = 1, GetNumTradeSkills() do
+            local _, kind = GetTradeSkillInfo(i)
+            if kind ~= "header" then
+                local itemLink = type(GetTradeSkillItemLink) == "function" and GetTradeSkillItemLink(i) or nil
+                list[#list + 1] = { GetTradeSkillRecipeLink(i), itemLink }
+            end
+        end
+        if next(collapsed) and type(CollapseTradeSkillSubClass) == "function" then
+            for i = GetNumTradeSkills(), 1, -1 do
+                local name, kind = GetTradeSkillInfo(i)
+                if kind == "header" and collapsed[name] then
+                    pcall(CollapseTradeSkillSubClass, i)
+                end
+            end
+        end
+        return list
+    end
+    if WindowShown(CraftFrame) and type(GetNumCrafts) == "function" then
+        if type(GetCraftItemLink) ~= "function" then
+            return nil, NOT_READABLE
+        end
+        local collapsed = {}
+        for i = 1, GetNumCrafts() do
+            local name, _, kind, _, isExpanded = GetCraftInfo(i)
+            if kind == "header" and not isExpanded then
+                collapsed[name] = true
+            end
+        end
+        if next(collapsed) and type(ExpandCraftSkillLine) == "function" then
+            pcall(ExpandCraftSkillLine, 0)
+        end
+        for i = 1, GetNumCrafts() do
+            local _, _, kind = GetCraftInfo(i)
+            if kind ~= "header" then
+                list[#list + 1] = { GetCraftItemLink(i), nil }
+            end
+        end
+        if next(collapsed) and type(CollapseCraftSkillLine) == "function" then
+            for i = GetNumCrafts(), 1, -1 do
+                local name, _, kind = GetCraftInfo(i)
+                if kind == "header" and collapsed[name] then
+                    pcall(CollapseCraftSkillLine, i)
+                end
+            end
+        end
+        return list
+    end
+    return nil, "Öffne zuerst dein Berufefenster (Beruf anklicken), dann nochmal abgleichen."
+end
+
+local function SyncFromWindow()
+    local entries, reason = ReadProfessionWindow()
+    if not entries then
+        Msg(reason)
+        return false
+    end
+    if #entries == 0 then
+        Msg("Im Berufefenster sind keine Rezepte zu sehen (Filter oder Suche aktiv?).")
+        return false
+    end
+    local ids, seen = {}, {}
+    local firstCat, mixed
+    for _, e in ipairs(entries) do
+        local spellId = LinkId(e[1], "spell")
+        local itemId = LinkId(e[2], "item")
+        local hit, cat
+        local c1 = spellId and CategoryOf(spellId)
+        if c1 and ns.Recipes[c1][spellId].kind == "spell" then
+            hit, cat = spellId, c1
+        elseif itemId then
+            local c2 = CategoryOf(itemId)
+            if c2 and ns.Recipes[c2][itemId].kind == "item" then
+                hit, cat = itemId, c2
+            end
+        end
+        if hit and not seen[hit] then
+            seen[hit] = true
+            ids[#ids + 1] = hit
+            if firstCat and firstCat ~= cat then
+                mixed = true
+            end
+            firstCat = firstCat or cat
+        end
+    end
+    if #ids == 0 then
+        Msg("Keines der Rezepte im Berufefenster steht im Rezeptbuch.")
+        return false
+    end
+    local fresh = 0
+    for _, id in ipairs(ids) do
+        if RB:CanMark(id) and not RB:IsKnownByMe(id) then
+            fresh = fresh + 1
+        end
+    end
+    RB:SetKnownMany(ids, true)
+    Msg(string.format("Berufefenster abgeglichen: %d von %d Rezepten stehen im Rezeptbuch, %d neu für dich aktiviert.", #ids, #entries, fresh))
+    if #entries > #ids then
+        Msg("Rezepte, die nicht im Rezeptbuch stehen, wurden nicht übernommen (einzeln über den Rezeptlink vorschlagen). Durch Filter oder Suche im Berufefenster ausgeblendete Rezepte werden nicht erkannt.")
+    end
+    WarnTooMany()
+    if firstCat and not mixed then
+        ShowMineOf(firstCat)
+    end
+    RefreshList()
+    return true
+end
+
 local function SubmitWishlistLink(text)
     local id, kind, linkName = ParseRecipeLink(text)
     if not id then
@@ -2605,7 +2769,7 @@ local function Build(parent)
     end)
 
     -- Suche und Filter
-    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -5)
     searchLabel:SetText("Suche:")
     searchLabel:SetTextColor(0.87, 0.89, 0.83)
@@ -2760,11 +2924,11 @@ local function Build(parent)
         infoPanel:SetBackdropBorderColor(0.49, 0.54, 0.47, 1)
     end
     infoPanel:Hide()
-    local infoTitle = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    local infoTitle = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     infoTitle:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 16, -14)
     infoTitle:SetText("Rezeptbuch")
     infoTitle:SetTextColor(0.72, 0.77, 0.63)
-    local infoText = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    local infoText = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     infoText:SetPoint("TOPLEFT", infoTitle, "BOTTOMLEFT", 0, -10)
     infoText:SetWidth(408)
     infoText:SetJustifyH("LEFT")
@@ -2794,7 +2958,7 @@ local function Build(parent)
     parent:HookScript("OnHide", CloseInfo)
 
     -- Hinweiszeile über der Liste
-    hintLine = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    hintLine = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     hintLine:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -37)
     hintLine:SetPoint("RIGHT", parent, "RIGHT", -4, 0)
     hintLine:SetJustifyH("LEFT")
@@ -2808,7 +2972,7 @@ local function Build(parent)
     addBar:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
     addBar:SetHeight(24)
     addBar:Hide()
-    local linkLabel = addBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local linkLabel = addBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     linkLabel:SetPoint("LEFT", addBar, "LEFT", 2, 0)
     linkLabel:SetText("Rezeptlink:")
     linkLabel:SetTextColor(0.72, 0.77, 0.63)
@@ -2840,13 +3004,26 @@ local function Build(parent)
     linkBox:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
-    local addHint = addBar:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    addHint:SetPoint("LEFT", addBtn, "RIGHT", 12, 0)
+    local syncBtn = MakeFlatButton(addBar, "Berufefenster abgleichen", 168)
+    StyleAction(syncBtn)
+    syncBtn:SetPoint("LEFT", addBtn, "RIGHT", 6, 0)
+    syncBtn:SetScript("OnClick", SyncFromWindow)
+    syncBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Berufefenster abgleichen", 1, 0.82, 0)
+        GameTooltip:AddLine("Dein Berufefenster muss dazu geöffnet sein. Klicke dann hier. Alle Rezepte darin, die im Rezeptbuch stehen, werden für dich aktiviert. Es wird nichts importiert und nichts hinzugefügt.", 0.85, 0.85, 0.80, true)
+        GameTooltip:Show()
+    end)
+    syncBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    local addHint = addBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    addHint:SetPoint("LEFT", syncBtn, "RIGHT", 12, 0)
     addHint:SetPoint("RIGHT", addBar, "RIGHT", -4, 0)
     addHint:SetJustifyH("LEFT")
     addHint:SetWordWrap(false)
     addHint:SetTextColor(0.64, 0.67, 0.60)
-    addHint:SetText("Shift+Klick auf ein Rezept: bekannt = aktivieren, fehlend = Wunschliste")
+    addHint:SetText("Zum Abgleichen muss dein Berufefenster geöffnet sein")
 
     -- In der Wunschlisten-Ansicht: einzelnes Rezept vorschlagen (für alle Gildis)
     wishAddBar = CreateFrame("Frame", nil, parent)
@@ -2855,7 +3032,7 @@ local function Build(parent)
     wishAddBar:SetHeight(24)
     wishAddBar:Hide()
 
-    local wishProfLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local wishProfLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     wishProfLabel:SetPoint("LEFT", wishAddBar, "LEFT", 2, 0)
     wishProfLabel:SetText("Beruf:")
     wishProfLabel:SetTextColor(0.72, 0.77, 0.63)
@@ -2874,7 +3051,7 @@ local function Build(parent)
     end, true)
     wishProfDropdown:SetPoint("LEFT", wishProfLabel, "RIGHT", 8, 0)
 
-    local wishLinkLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local wishLinkLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     wishLinkLabel:SetPoint("LEFT", wishProfDropdown, "RIGHT", 12, 0)
     wishLinkLabel:SetText("Rezeptlink:")
     wishLinkLabel:SetTextColor(0.72, 0.77, 0.63)
@@ -2960,18 +3137,18 @@ local function Build(parent)
         GameTooltip:Hide()
     end)
 
-    headerName = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerName = headerRow:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     headerName:SetPoint("LEFT", headerRow, "LEFT", 10, 0)
     headerName:SetText("Rezept")
     headerName:SetTextColor(0.72, 0.77, 0.63)
 
     headerRowFrame = headerRow
-    headerCrafters = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerCrafters = headerRow:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     headerCrafters:SetPoint("RIGHT", headerRow, "RIGHT", -12, 0)
     headerCrafters:SetText("Handwerker")
     headerCrafters:SetTextColor(0.72, 0.77, 0.63)
 
-    headerProf = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerProf = headerRow:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     headerProf:SetPoint("RIGHT", headerRow, "RIGHT", -218, 0)
     headerProf:SetWidth(140)
     headerProf:SetJustifyH("RIGHT")
@@ -2979,7 +3156,7 @@ local function Build(parent)
     headerProf:SetTextColor(0.72, 0.77, 0.63)
     headerProf:Hide()
 
-    headerZone = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerZone = headerRow:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     headerZone:SetPoint("RIGHT", headerRow, "RIGHT", -12, 0)
     headerZone:SetText("Ort")
     headerZone:SetTextColor(0.72, 0.77, 0.63)
@@ -3009,7 +3186,7 @@ local function Build(parent)
         end
     end)
 
-    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     emptyText:SetPoint("CENTER", listPanel, "CENTER", -10, 0)
     emptyText:Hide()
 

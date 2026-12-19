@@ -67,6 +67,31 @@ function ns.UI:UpdateMinimapButtonPosition()
     minimapButton:SetPoint("CENTER", Minimap, "CENTER", x, y)
 end
 
+-- Zahl am Minimap-Symbol (z. B. Anzahl der Support-Gespräche); 0 blendet sie aus
+local badgeCount = 0
+local badgeFrame, badgeText
+
+local function ApplyBadge()
+    if not badgeFrame then
+        return
+    end
+    if badgeCount > 0 then
+        badgeText:SetText(badgeCount > 99 and "99+" or tostring(badgeCount))
+        badgeFrame:Show()
+    else
+        badgeFrame:Hide()
+    end
+end
+
+function ns.UI:SetMinimapBadge(n)
+    n = tonumber(n) or 0
+    if n == badgeCount and badgeFrame then
+        return
+    end
+    badgeCount = n
+    ApplyBadge()
+end
+
 function ns.UI:InitMinimapButton()
     if minimapButton then
         return minimapButton
@@ -98,6 +123,19 @@ function ns.UI:InitMinimapButton()
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     border:SetSize(53, 53)
     border:SetPoint("TOPLEFT", minimapButton, "TOPLEFT", 0, 0)
+
+    badgeFrame = CreateFrame("Frame", nil, minimapButton)
+    badgeFrame:SetSize(18, 18)
+    badgeFrame:SetFrameLevel(minimapButton:GetFrameLevel() + 5)
+    badgeFrame:SetPoint("TOPRIGHT", minimapButton, "TOPRIGHT", 3, 3)
+    local badgeBg = badgeFrame:CreateTexture(nil, "ARTWORK")
+    badgeBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    badgeBg:SetAllPoints(badgeFrame)
+    badgeBg:SetVertexColor(0.85, 0.12, 0.10, 1)
+    badgeText = badgeFrame:CreateFontString(nil, "OVERLAY", "AeternumGameFontNormalSmall")
+    badgeText:SetPoint("CENTER", badgeFrame, "CENTER", 0, 0)
+    badgeText:SetTextColor(1, 1, 1)
+    ApplyBadge()
 
     minimapButton:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", "ADD")
 

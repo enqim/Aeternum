@@ -306,13 +306,84 @@ function ns:GetDataUpdatedAtDisplay()
 end
 
 -- Setzt nur Oberflaechen-Einstellungen zurueck (Filter, Transparenz, Fenstergroesse,
--- Position, Minimap-Winkel, letzter Tab). Gespeicherte Daten (Scoreboard, Berufe,
+-- Position, Minimap-Winkel, letzter Tab, Terminerinnerungen). Gespeicherte Daten (Scoreboard, Berufe,
 -- Sync-Cache ...) bleiben unberuehrt.
 local uiResetHandlers = {}
 function ns:RegisterUIReset(fn)
     if type(fn) == "function" then
         uiResetHandlers[#uiResetHandlers + 1] = fn
     end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Schriftgröße der Addon-Fenster
+-- Alle Texte des Addons verwenden eigene Schriftobjekte (AeternumGameFont...), die den Blizzard-Schriften
+-- entsprechen. Nur diese werden skaliert, die Schrift des restlichen Spiels bleibt unverändert.
+-- ---------------------------------------------------------------------------------------------
+
+ns.FONT_SCALE_MIN, ns.FONT_SCALE_MAX = 0.8, 1.3
+local FONT_SOURCES = {
+    "GameFontNormal", "GameFontNormalSmall", "GameFontNormalLarge", "GameFontDisable",
+    "GameFontHighlight", "GameFontHighlightLarge", "NumberFontNormalSmall",
+}
+local scaledFonts = setmetatable({}, { __mode = "k" }) -- Textfelder mit fester Größe (Überschriften)
+
+for _, source in ipairs(FONT_SOURCES) do
+    local base = _G[source]
+    if type(base) == "table" and type(CreateFont) == "function" then
+        local obj = CreateFont("Aeternum" .. source)
+        obj:CopyFontObject(base)
+    end
+end
+
+function ns:GetFontScale()
+    local v = type(AeternumDB) == "table" and tonumber(AeternumDB.fontScale) or 1
+    if v < ns.FONT_SCALE_MIN then
+        v = ns.FONT_SCALE_MIN
+    elseif v > ns.FONT_SCALE_MAX then
+        v = ns.FONT_SCALE_MAX
+    end
+    return v
+end
+
+function ns:ApplyFontScale()
+    local scale = self:GetFontScale()
+    for _, source in ipairs(FONT_SOURCES) do
+        local base, obj = _G[source], _G["Aeternum" .. source]
+        if type(base) == "table" and type(obj) == "table" then
+            local path, size, flags = base:GetFont()
+            if path and size then
+                obj:SetFont(path, math.floor(size * scale * 10 + 0.5) / 10, flags)
+            end
+        end
+    end
+    for fs, d in pairs(scaledFonts) do
+        fs:SetFont(d.path, math.floor(d.size * scale * 10 + 0.5) / 10, d.flags)
+    end
+end
+
+function ns:SetFontScale(value)
+    if type(AeternumDB) ~= "table" then
+        AeternumDB = {}
+    end
+    value = tonumber(value) or 1
+    if math.abs(value - 1) < 0.001 then
+        AeternumDB.fontScale = nil
+    AeternumDB.nameplateIcon = nil
+    else
+        AeternumDB.fontScale = value
+    end
+    self:ApplyFontScale()
+end
+
+-- Text mit fester Grundgröße (z. B. Fensterüberschriften): Schrift setzen und bei Änderung mitskalieren
+function ns:SetScaledFont(fontString, size, flags)
+    local path = fontString:GetFont()
+    if not path then
+        return
+    end
+    scaledFonts[fontString] = { path = path, size = size, flags = flags or "" }
+    fontString:SetFont(path, math.floor(size * self:GetFontScale() * 10 + 0.5) / 10, flags or "")
 end
 
 function ns:ResetUISettings()
@@ -322,10 +393,21 @@ function ns:ResetUISettings()
     AeternumDB.filters = nil
     AeternumDB.transparency = nil
     AeternumDB.menuIcons = nil
+    AeternumDB.fontScale = nil
     AeternumDB.point = nil
     AeternumDB.size = nil
     AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
     AeternumDB.lastTab = DEFAULT_TAB_ID
+    if ns.Planner and ns.Planner.SetOption then
+        for _, key in ipairs({ "invite", "day", "hour", "soon" }) do
+            ns.Planner.SetOption(key, true)
+        end
+    end
+
+    ns:ApplyFontScale()
+    if ns.RefreshNameplateIcons then
+        ns:RefreshNameplateIcons()
+    end
 
     -- Offene Oberflaeche (Filter, Fenster, Regler) live auf Standard setzen
     for _, fn in ipairs(uiResetHandlers) do
@@ -409,6 +491,7 @@ function ns:Init()
     if type(AeternumDB) ~= "table" then
         AeternumDB = {}
     end
+    self:ApplyFontScale()
     if type(AeternumDB.minimapAngle) ~= "number" then
         AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
     end

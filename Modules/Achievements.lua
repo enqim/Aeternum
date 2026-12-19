@@ -85,7 +85,7 @@ local function CreateSizeButton(parent, opt)
     hl:SetVertexColor(1, 1, 1, 0.08)
     hl:SetAllPoints(btn)
 
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     btn.label:SetText(opt.label)
     btn.filterKey = opt.key
@@ -205,13 +205,21 @@ local function GetOrCreateRow(index)
     row.icon = row:CreateTexture(nil, "ARTWORK")
     row.check = row:CreateTexture(nil, "ARTWORK")
 
-    row.label = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.label = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.label:SetJustifyH("LEFT")
     row.label:SetWordWrap(false)
 
-    row.right = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.right = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.right:SetJustifyH("RIGHT")
     row.right:SetWordWrap(false)
+
+    -- Rolle des Spielers (nur in der Spielerliste unter einem Boss)
+    row.roleIcons = {}
+    for i = 1, 3 do
+        local t = row:CreateTexture(nil, "ARTWORK")
+        t:SetSize(14, 14)
+        row.roleIcons[i] = t
+    end
 
     row.barBg = row:CreateTexture(nil, "ARTWORK")
     row.barBg:SetTexture(WHITE)
@@ -234,12 +242,18 @@ local function GetOrCreateRow(index)
     return row
 end
 
+local ROLE_TEXTURE = "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES"
+local ROLE_BOX = { Tank = { 0, 19, 22, 41 }, Heiler = { 20, 39, 1, 20 }, DD = { 20, 39, 22, 41 } }
+
 local function ResetRow(row)
     row.icon:Hide()
     row.check:Hide()
     row.barBg:Hide()
     row.barFill:Hide()
     row.right:SetText("")
+    for _, t in ipairs(row.roleIcons) do
+        t:Hide()
+    end
     row.label:ClearAllPoints()
     row.right:ClearAllPoints()
 end
@@ -253,6 +267,25 @@ local function RefreshList(resetScroll)
     local width = currentAvailWidth
     local y = 0
 
+    -- Platz für die Rollensymbole: so viele wie die meisten Rollen eines angezeigten Spielers, damit alle Namen bündig stehen
+    local maxRoles = 0
+    do
+        local roles = ns:GetGuildRoles()
+        for _, d in ipairs(display) do
+            if d.type == "player" and d.player then
+                local roleText = roles and roles[ns:StripRealm(d.player.name)]
+                if type(roleText) == "string" then
+                    local c = 0
+                    for word in roleText:gmatch("[^/]+") do
+                        if ROLE_BOX[word] and c < 3 then
+                            c = c + 1
+                        end
+                    end
+                    maxRoles = math.max(maxRoles, c)
+                end
+            end
+        end
+    end
     for idx, d in ipairs(display) do
         local row = GetOrCreateRow(idx)
         ResetRow(row)
@@ -271,12 +304,12 @@ local function RefreshList(resetScroll)
             row.icon:SetTexture(d.raid.icon)
             row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
             row.icon:Show()
-            row.label:SetFontObject("GameFontNormalLarge")
+            row.label:SetFontObject("AeternumGameFontNormalLarge")
             row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 48, -6)
             row.label:SetWidth(math.max(100, width - 200))
             row.label:SetText(d.raid.name .. (d.sizeLabel ~= "" and ("  [" .. d.sizeLabel .. "]") or ""))
             row.label:SetTextColor(0.90, 0.84, 0.60)
-            row.right:SetFontObject("GameFontNormal")
+            row.right:SetFontObject("AeternumGameFontNormal")
             row.right:SetPoint("TOPRIGHT", row, "TOPRIGHT", -12, -9)
             row.right:SetText(string.format("%d / %d Bosse  %s", d.done, d.total, d.open and "[-]" or "[+]"))
             if d.total > 0 and d.done == d.total then
@@ -307,7 +340,7 @@ local function RefreshList(resetScroll)
             row.check:SetTexture(killed and CHECK_OK or CHECK_NO)
             row.check:SetAlpha(killed and 1 or 0.9)
             row.check:Show()
-            row.label:SetFontObject("GameFontNormal")
+            row.label:SetFontObject("AeternumGameFontNormal")
             row.label:SetPoint("LEFT", row, "LEFT", 42, 0)
             row.label:SetWidth(math.max(100, width - 230))
             local label = d.boss.name
@@ -320,7 +353,7 @@ local function RefreshList(resetScroll)
             else
                 row.label:SetTextColor(0.50, 0.54, 0.47)
             end
-            row.right:SetFontObject("GameFontNormalSmall")
+            row.right:SetFontObject("AeternumGameFontNormalSmall")
             row.right:SetPoint("RIGHT", row, "RIGHT", -12, 0)
             if killed then
                 local n = #d.boss.players
@@ -334,12 +367,31 @@ local function RefreshList(resetScroll)
             h = PLAYER_ROW_H
             row.bg:SetVertexColor(0.05, 0.06, 0.05, 0.35)
             row.hl:Hide()
-            row.label:SetFontObject("GameFontNormalSmall")
-            row.label:SetPoint("LEFT", row, "LEFT", 64, 0)
-            row.label:SetWidth(math.max(100, width - 200))
+            row.label:SetFontObject("AeternumGameFontNormalSmall")
+            -- Rollensymbole vor dem Spielernamen (Rolle laut Gildennotiz bzw. im Addon gewählte Standardrolle)
+            local roles = ns:GetGuildRoles()
+            local roleText = roles and roles[ns:StripRealm(d.player.name)]
+            local n = 0
+            if type(roleText) == "string" then
+                for word in roleText:gmatch("[^/]+") do
+                    local box = ROLE_BOX[word]
+                    if box and n < 3 then
+                        n = n + 1
+                        local t = row.roleIcons[n]
+                        t:SetTexture(ROLE_TEXTURE)
+                        t:SetTexCoord(box[1] / 64, box[2] / 64, box[3] / 64, box[4] / 64)
+                        t:ClearAllPoints()
+                        t:SetPoint("LEFT", row, "LEFT", 64 + (n - 1) * 16, 0)
+                        t:Show()
+                    end
+                end
+            end
+            local nameX = 64 + (maxRoles > 0 and maxRoles * 16 + 2 or 0)
+            row.label:SetPoint("LEFT", row, "LEFT", nameX, 0)
+            row.label:SetWidth(math.max(100, width - 200 - (nameX - 64)))
             row.label:SetText(d.player.name)
             row.label:SetTextColor(ns:GetClassColor(d.player.class, nil, 0.87, 0.89, 0.83))
-            row.right:SetFontObject("GameFontNormalSmall")
+            row.right:SetFontObject("AeternumGameFontNormalSmall")
             row.right:SetPoint("RIGHT", row, "RIGHT", -12, 0)
             row.right:SetText(string.format("%dx", d.player.kills or 0))
             row.right:SetTextColor(0.40, 0.90, 0.40)
@@ -435,7 +487,7 @@ local function Build(parent)
     end
     UpdateSizeButtonStyles()
 
-    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     searchLabel:SetPoint("LEFT", prevControl, "RIGHT", 16, 0)
     searchLabel:SetText("Suche:")
     searchLabel:SetTextColor(0.87, 0.89, 0.83)
@@ -446,7 +498,7 @@ local function Build(parent)
     searchBox:SetAutoFocus(false)
     searchBox:SetMaxLetters(50)
 
-    local placeholder = searchBox:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    local placeholder = searchBox:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     placeholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
     placeholder:SetText("Raid, Boss oder Spieler...")
 
@@ -524,17 +576,17 @@ local function Build(parent)
         end
     end)
 
-    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     emptyText:SetPoint("CENTER", listPanel, "CENTER", -10, 0)
     emptyText:SetText("Noch keine Raid-Daten geladen.")
     emptyText:Hide()
 
-    statusLeftText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    statusLeftText = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     statusLeftText:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 2, 2)
     statusLeftText:SetJustifyH("LEFT")
     statusLeftText:SetTextColor(0.66, 0.70, 0.58)
 
-    statusRightText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    statusRightText = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     statusRightText:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -4, 2)
     statusRightText:SetJustifyH("RIGHT")
     statusRightText:SetTextColor(0.75, 0.78, 0.70)
