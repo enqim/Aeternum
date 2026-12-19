@@ -1292,6 +1292,10 @@ if ns.Sync and type(ns.Sync.RegisterHandler) == "function" then
     ns.Sync:RegisterHandler(MSG, OnMessage)
 end
 
+-- Eingeladene Spieler (Name -> Zeit) und Namen, die der Server als nicht online meldete
+local invitedNames = {}
+local missingNames = {} -- Server meldete beim Einladen: kein Spieler mit diesem Namen online
+
 -- Gruppenänderungen: Roster-Anzeige (Wer ist schon in der Gruppe) aktualisieren
 do
     local ev = CreateFrame("Frame")
@@ -1418,8 +1422,6 @@ end
 
 -- Zustand eines Roster-Spielers für den Verwalter: "in" in meiner Gruppe, "pending" eingeladen (noch nicht beigetreten),
 -- "out" fehlt, nil = keine Anzeige (nicht in einer Gruppe und nichts eingeladen)
-local invitedNames = {}
-local missingNames = {} -- Server meldete beim Einladen: kein Spieler mit diesem Namen online
 local INVITE_PENDING = 90
 local function GroupState(name)
     local now = Now()
