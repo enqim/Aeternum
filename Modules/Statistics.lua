@@ -5,8 +5,22 @@ local _, ns = ...
 local MAX_LEVEL = 60
 local ROW_H = 20
 local LABEL_PAD = 8
-local COLS = 3
-local GAP = 20
+local MENU_W = 184
+local MENU_BTN_H = 46
+local MAX_VIEW_W = 640
+
+-- Ansichten links im Menü (col = Nummer der Spalte in cols)
+local VIEWS = {
+    { id = "guild", col = 1, text = "Gilde", icon = "Interface\\AddOns\\Aeternum\\Media\\Emblem.tga", bg = { 0.19, 0.22, 0.21 } },
+    { id = "levels", col = 7, text = "Stufen", icon = "Interface\\Icons\\ability_druid_manatree" },
+    { id = "classes", col = 2, text = "Klassen", icon = "Interface\\Icons\\INV_Misc_GroupLooking" },
+    { id = "professions", col = 3, text = "Berufe", icon = "Interface\\Icons\\Trade_BlackSmithing" },
+    { id = "ranks", col = 4, text = "Ränge", icon = "Interface\\Icons\\INV_Jewelry_Talisman_01" },
+    { id = "roles", col = 5, text = "Rollen", icon = "Interface\\Icons\\INV_Sword_04" },
+    { id = "discord", col = 6, text = "Discord", icon = "Interface\\Icons\\INV_Misc_Note_01" },
+}
+local activeView = 1
+local menuButtons = {}
 
 local rootFrame
 local scrollFrame
@@ -109,25 +123,31 @@ end
 
 local function ColumnWidth()
     local width = (scrollFrame and scrollFrame:GetWidth()) or (rootFrame and rootFrame:GetWidth()) or 0
-    return math.max(120, math.floor((width - 8 - (COLS - 1) * GAP) / COLS))
+    return math.max(120, math.min(MAX_VIEW_W, math.floor(width - 16)))
 end
 
--- Zwei Reihen: oben Gilde/Klassen/Berufe, darunter Rang/Rolle/Discord
-local function PositionColumns(colW, rowsA, rowsB)
-    local heightA = 32 + rowsA * ROW_H
-    local heightB = 32 + rowsB * ROW_H
-    local offsetB = 4 + heightA + 18
+-- Es wird nur die Spalte der gewählten Ansicht gezeigt. rowCounts = Zeilenzahl je Spalte
+local function PositionColumns(colW, rowCounts)
+    local height = 0
     for i, col in ipairs(cols) do
-        local idx = (i - 1) % COLS
-        local y = (i <= COLS) and -4 or -offsetB
-        col.frame:ClearAllPoints()
-        col.frame:SetPoint("TOPLEFT", content, "TOPLEFT", 8 + idx * (colW + GAP), y)
-        col.frame:SetSize(colW, (i <= COLS) and heightA or heightB)
+        local on = i == VIEWS[activeView].col
+        col.frame:SetShown(on)
+        if on then
+            height = 32 + (rowCounts[i] or 1) * ROW_H
+            col.frame:ClearAllPoints()
+            col.frame:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -4)
+            col.frame:SetSize(colW, height)
+        end
     end
-    local total = offsetB + heightB + 8
-    content:SetWidth(math.max(1, colW * COLS + (COLS - 1) * GAP + 8))
-    content:SetHeight(total)
+    content:SetWidth(math.max(1, colW + 8))
+    content:SetHeight(height + 16)
 end
+
+-- Stufenbereiche (Charaktere je Bereich)
+local LEVEL_BANDS = {
+    { 1, 9, "Stufe 1-9" }, { 10, 19, "Stufe 10-19" }, { 20, 29, "Stufe 20-29" }, { 30, 39, "Stufe 30-39" },
+    { 40, 49, "Stufe 40-49" }, { 50, 59, "Stufe 50-59" }, { MAX_LEVEL, MAX_LEVEL, "Stufe " .. MAX_LEVEL },
+}
 
 local function Refresh(force)
     if not rootFrame or not rootFrame:IsVisible() then
@@ -355,20 +375,119 @@ local function Refresh(force)
         memberCount > 0 and (memberCount - withDiscord) / memberCount or 0, nil, nil, nil, colW, 40)
     HideRowsFrom(dc, 3)
 
-    local rowsA = math.max(#list, #tokens, 6)
-    local rowsB = math.max(#ranks, #roles, 2)
-    PositionColumns(colW, rowsA, rowsB)
+    -- Dritte Reihe: Stufen (Charaktere je Bereich, nur Charaktere mit bekannter Stufe)
+    local bandCount, maxBand = {}, 0
+    for _, name in ipairs(roster.names) do
+        local level = roster.level[name]
+        if type(level) == "number" then
+            for i, band in ipairs(LEVEL_BANDS) do
+                if level >= band[1] and level <= band[2] then
+                    bandCount[i] = (bandCount[i] or 0) + 1
+                    if bandCount[i] > maxBand then
+                        maxBand = bandCount[i]
+                    end
+                end
+            end
+        end
+    end
+    local lv = cols[7]
+    local bandLabels = {}
+    for i, band in ipairs(LEVEL_BANDS) do
+        bandLabels[i] = band[3]
+    end
+    SetLabelWidth(lv, bandLabels)
+    for i, label in ipairs(bandLabels) do
+        local n = bandCount[i] or 0
+        SetRow(lv, i, label, tostring(n), maxBand > 0 and n / maxBand or 0, nil, nil, nil, colW, 40)
+    end
+    HideRowsFrom(lv, #bandLabels + 1)
+
+    PositionColumns(colW, { 6, #tokens, #list, #ranks, #roles, 2, #LEVEL_BANDS })
 
     if ns.UI and type(ns.UI.SetHeaderStats) == "function" then
         ns.UI:SetHeaderStats("statistics", string.format("Charaktere: %d (%d online)", total, online))
     end
 end
 
+local function RefreshMenu()
+    for i, b in ipairs(menuButtons) do
+        local active = i == activeView
+        b:SetLook(active and "active" or "plain")
+        b.label:SetTextColor(active and 1 or 0.80, active and 0.82 or 0.82, active and 0.30 or 0.74)
+        b.icon:SetAlpha(active and 1 or 0.75)
+        if b.emb then
+            b.emb:SetAlpha(active and 1 or 0.75)
+            b.embGlow:SetAlpha(active and 0.3 or 0.22)
+        end
+    end
+end
+
+local function SelectView(index)
+    if index == activeView then
+        return
+    end
+    activeView = index
+    RefreshMenu()
+    if scrollFrame then
+        scrollFrame:SetVerticalScroll(0)
+    end
+    Refresh(true)
+end
+
 local function Build(parent)
     rootFrame = parent
 
+    -- Menü links: eine Ansicht je Statistikbereich (wie im Terminplaner)
+    local m = CreateFrame("Frame", nil, parent)
+    m:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    m:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
+    m:SetWidth(MENU_W)
+    m.bg = m:CreateTexture(nil, "BACKGROUND")
+    m.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    m.bg:SetVertexColor(0.08, 0.10, 0.09, 1)
+    m.bg:SetAllPoints(m)
+    for i, item in ipairs(VIEWS) do
+        local b = ns.UI.CreateButton(m, "", MENU_W, MENU_BTN_H)
+        b:SetPoint("TOPLEFT", m, "TOPLEFT", 0, -(i - 1) * (MENU_BTN_H + 4))
+        b.icon = b:CreateTexture(nil, "ARTWORK", nil, 2)
+        b.icon:SetSize(28, 28)
+        b.icon:SetPoint("LEFT", b, "LEFT", 14, 0)
+        if item.bg then
+            -- Gildenemblem (transparent) auf dunklem Logo-Hintergrund, wie im Terminplaner
+            b.icon:SetTexture("Interface\\Buttons\\WHITE8x8")
+            b.icon:SetVertexColor(item.bg[1], item.bg[2], item.bg[3], 1)
+            b.emb = b:CreateTexture(nil, "ARTWORK", nil, 2)
+            b.emb:SetTexture(item.icon)
+            b.emb:SetSize(24, 24)
+            b.emb:SetPoint("CENTER", b.icon, "CENTER", 0, 0)
+            b.embGlow = b:CreateTexture(nil, "ARTWORK", nil, 3)
+            b.embGlow:SetTexture(item.icon)
+            b.embGlow:SetSize(24, 24)
+            b.embGlow:SetPoint("CENTER", b.icon, "CENTER", 0, 0)
+            b.embGlow:SetBlendMode("ADD")
+        else
+            b.emb = false
+            b.icon:SetTexture(item.icon)
+            b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        end
+        -- goldener Rahmen über dem Icon, deckt die Ecken ab
+        b.frame = b:CreateTexture(nil, "ARTWORK", nil, 3)
+        b.frame:SetTexture("Interface\\AddOns\\Aeternum\\Media\\icon_frame.tga")
+        b.frame:SetSize(34, 34)
+        b.frame:SetPoint("CENTER", b.icon, "CENTER", 0, 0)
+        b.label:SetFontObject("GameFontNormal")
+        b.label:ClearAllPoints()
+        b.label:SetPoint("LEFT", b.icon, "RIGHT", 14, 0)
+        b.label:SetText(item.text)
+        b:SetScript("OnClick", function()
+            SelectView(i)
+        end)
+        menuButtons[i] = b
+    end
+    RefreshMenu()
+
     scrollFrame = CreateFrame("ScrollFrame", "AeternumStatisticsScrollFrame", parent, "UIPanelScrollFrameTemplate")
-    scrollFrame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    scrollFrame:SetPoint("TOPLEFT", parent, "TOPLEFT", MENU_W + 14, 0)
     scrollFrame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -26, 0)
     scrollFrame:EnableMouseWheel(true)
     scrollFrame:SetScript("OnMouseWheel", function(self, delta)
@@ -393,6 +512,7 @@ local function Build(parent)
     cols[4] = NewColumn(content, "Rang")
     cols[5] = NewColumn(content, "Rolle")
     cols[6] = NewColumn(content, "Discord")
+    cols[7] = NewColumn(content, "Stufen")
 
     parent:SetScript("OnSizeChanged", function()
         Refresh(true)
