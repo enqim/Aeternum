@@ -3,7 +3,7 @@ local _, ns = ...
 ns.Roster = ns.Roster or {}
 ns.rosterVersion = 0
 
-local NOTIFY_DELAY = 3.0
+local NOTIFY_DELAY = 1.0
 local REQUEST_MIN_GAP = 10
 
 local ROLE_WORDS = {
@@ -309,10 +309,88 @@ function ns:GetGuildMemberNames()
     return self:GetRoster().names
 end
 
+-- Eigene Standardrolle (T/H/D): im Addon frei gewählt (Einstellungen > Charakter), sonst die eindeutige
+-- Rolle aus der Gildennotiz. Mehrere oder keine Rollen in der Notiz ergeben keine Vorgabe (nil).
+local ROLE_KEY_LABEL = { T = "Tank", H = "Heiler", D = "DD" }
+local ROLE_LABEL_KEY = { Tank = "T", Heiler = "H", DD = "D" }
+
+function ns:GetNoteRole(name)
+    local s = self:GetRoster()
+    local note = name and s.note and s.note[name]
+    if type(note) ~= "string" then
+        return nil
+    end
+    local found, seen = nil, {}
+    local count = 0
+    for word in self:LowerUTF8(note):gmatch("[%a\128-\255]+") do
+        local role = ROLE_WORDS[word]
+        if role and not seen[role] then
+            seen[role] = true
+            count = count + 1
+            found = role
+        end
+    end
+    if count == 1 then
+        return ROLE_LABEL_KEY[found]
+    end
+    return nil
+end
+
+function ns:GetOwnRoleSetting()
+    local own = type(self.GetOwnName) == "function" and self:GetOwnName() or ""
+    local saved = type(AeternumDB) == "table" and type(AeternumDB.ownRole) == "table" and AeternumDB.ownRole[own] or nil
+    return saved
+end
+
+function ns:GetOwnRole()
+    local saved = self:GetOwnRoleSetting()
+    if saved == "T" or saved == "H" or saved == "D" then
+        return saved
+    end
+    local own = type(self.GetOwnName) == "function" and self:GetOwnName() or ""
+    return self:GetNoteRole(own)
+end
+
+-- role: "T", "H", "D" oder nil (zurück auf die Gildennotiz)
+function ns:SetOwnRole(role)
+    if type(AeternumDB) ~= "table" then
+        return
+    end
+    local own = type(self.GetOwnName) == "function" and self:GetOwnName() or ""
+    if own == "" then
+        return
+    end
+    if type(AeternumDB.ownRole) ~= "table" then
+        AeternumDB.ownRole = {}
+    end
+    AeternumDB.ownRole[own] = (role == "T" or role == "H" or role == "D") and role or nil
+    -- andere Ansichten (Gruppensuche, Planer) übernehmen die neue Standardrolle
+    if self.GroupFinder and type(self.GroupFinder.ResetOwnRoles) == "function" then
+        self.GroupFinder:ResetOwnRoles()
+    end
+    local snapshot = self:GetRoster()
+    if type(snapshot) == "table" then
+        snapshot.roles = nil -- Rollenliste neu aus den Notizen aufbauen
+    end
+    self.rosterVersion = (self.rosterVersion or 0) + 1
+    if type(self.NotifySyncUpdated) == "function" then
+        self:NotifySyncUpdated()
+    end
+end
+
+function ns:ApplyOwnRole(roles)
+    local own = type(self.GetOwnName) == "function" and self:GetOwnName() or ""
+    local saved = own ~= "" and self:GetOwnRoleSetting() or nil
+    if saved and ROLE_KEY_LABEL[saved] then
+        roles[own] = ROLE_KEY_LABEL[saved]
+    end
+    return roles
+end
+
 function ns:GetGuildRoles()
     local s = self:GetRoster()
     if s.roles then
-        return s.roles
+        return self:ApplyOwnRole(s.roles)
     end
 
     local roles = {}
@@ -337,7 +415,7 @@ function ns:GetGuildRoles()
     end
 
     s.roles = roles
-    return roles
+    return self:ApplyOwnRole(roles)
 end
 
 function ns:GetNoteTwinkAssignments()

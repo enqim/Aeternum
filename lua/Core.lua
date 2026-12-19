@@ -306,7 +306,7 @@ function ns:GetDataUpdatedAtDisplay()
 end
 
 -- Setzt nur Oberflaechen-Einstellungen zurueck (Filter, Transparenz, Fenstergroesse,
--- Position, Minimap-Winkel, letzter Tab). Gespeicherte Daten (Scoreboard, Berufe,
+-- Position, Minimap-Winkel, letzter Tab, Terminerinnerungen). Gespeicherte Daten (Scoreboard, Berufe,
 -- Sync-Cache ...) bleiben unberuehrt.
 local uiResetHandlers = {}
 function ns:RegisterUIReset(fn)
@@ -326,6 +326,11 @@ function ns:ResetUISettings()
     AeternumDB.size = nil
     AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
     AeternumDB.lastTab = DEFAULT_TAB_ID
+    if ns.Planner and ns.Planner.SetOption then
+        for _, key in ipairs({ "invite", "day", "hour", "soon" }) do
+            ns.Planner.SetOption(key, true)
+        end
+    end
 
     -- Offene Oberflaeche (Filter, Fenster, Regler) live auf Standard setzen
     for _, fn in ipairs(uiResetHandlers) do

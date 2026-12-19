@@ -18,6 +18,8 @@ DiscordImport.lua
 lua\NPCs.lua
 lua\RaidProgress.lua
 lua\Chests.lua
+lua\Raids.lua
+lua\Dungeons.lua
 lua\Recipes.lua
 lua\NPCEnchants.lua
 lua\BiS_Enchants.lua
@@ -25,9 +27,11 @@ lua\BiS_Consumables.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
+Modules\Feedback.lua
 Modules\Crafters.lua
 Modules\BiS.lua
 Modules\GroupFinder.lua
+Modules\Planner.lua
 Modules\RecipeBook.lua
 Modules\Members.lua
 Modules\Statistics.lua

@@ -2,6 +2,12 @@ local _, ns = ...
 
 ns.UI = ns.UI or {}
 
+-- Zentrale Farbe für "ausgewählt/aktiv" (Orange/Gelb). Überall nur diese Funktion verwenden.
+ns.UI.ACTIVE = { 1, 0.82, 0.30 }
+function ns.UI:SetActiveColor(fontString)
+    fontString:SetTextColor(self.ACTIVE[1], self.ACTIVE[2], self.ACTIVE[3])
+end
+
 local FRAME_NAME = "AeternumMainFrame"
 local FRAME_WIDTH = 1096
 local FRAME_HEIGHT = 540
@@ -21,7 +27,7 @@ local TAB_ICONS = {
     recipebook = "Interface\\Icons\\INV_Misc_Book_09",
     bis = "Interface\\Icons\\INV_Sword_04",
     achievements = "Interface\\Icons\\INV_Jewelry_Talisman_01",
-    statistics = "Interface\\Icons\\INV_Scroll_03",
+    statistics = "Interface\\AddOns\\Aeternum\\Media\\statistics_icon.tga",
     scoreboard = "Interface\\Icons\\INV_Misc_Coin_01",
     info = "Interface\\GossipFrame\\AvailableQuestIcon",
     settings = "Interface\\Icons\\INV_Misc_Gear_01",
@@ -30,6 +36,15 @@ local SIDEBAR_TOP = 48
 local SIDEBAR_BOTTOM = 40
 local TAB_BTN_HEIGHT = 32
 local TAB_BTN_GAP = 2
+
+-- Maß auf ganze Bildschirmpixel runden (sonst flackern Kanten beim Verschieben des Fensters)
+local function Snap(ref, value)
+    local px = ns:PixelSize(ref)
+    if type(px) ~= "number" or px <= 0 then
+        return value
+    end
+    return math.max(px, math.floor(value / px + 0.5) * px)
+end
 local MAX_TRANSPARENCY = 0.5
 
 local mainFrame
@@ -37,6 +52,7 @@ local tabStripTex
 local contentFrame
 local backdropRegistry = {}
 local tabButtons = {}
+local tabLayout = {}
 local moduleFrames = {}
 local modulesById = {}
 local activeTabId
@@ -65,13 +81,20 @@ function ns.UI:ApplyMenuLayout()
         contentFrame:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 12 + w + 10, -52)
     end
     for _, btn in ipairs(tabButtons) do
-        btn:SetWidth(w - 12)
+        btn:SetWidth(Snap(btn, w - 12))
         if btn.icon then
             btn.icon:SetShown(icons)
         end
+        if btn.iconFrame then
+            btn.iconFrame:SetShown(icons)
+        end
+        if btn.emb then
+            btn.emb:SetShown(icons)
+            btn.embGlow:SetShown(icons)
+        end
         btn.label:ClearAllPoints()
         if icons and btn.icon then
-            btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 8, 0)
+            btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 10, 0)
         else
             btn.label:SetPoint("LEFT", btn, "LEFT", 14, 0)
         end
@@ -314,8 +337,9 @@ function ns.UI:CreateResetFiltersButton(parent, onClick)
 end
 
 -- Allgemeines Auswahlfeld: "Alle" (nil) oder eine Option. getOptions() liefert eine Liste
--- { key = ..., label = ..., r = , g = , b = , icon = } (ohne "Alle"); allLabel steht bei "Alle"
-function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onChange, noAll)
+-- { key = ..., label = ..., r = , g = , b = , icon = , coords = { l, r, t, b } } (ohne "Alle"); allLabel steht bei "Alle"
+-- maxRows (optional): längere Listen zeigen so viele Zeilen und werden mit dem Mausrad gescrollt
+function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onChange, noAll, maxRows)
     local WHITE = "Interface\\Buttons\\WHITE8x8"
     local value = initial
     local dd = CreateFrame("Button", nil, parent)
@@ -361,13 +385,14 @@ function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onCh
 
     local function Refresh()
         local text, r, g, b = allLabel, 0.87, 0.89, 0.83
-        local icon
+        local icon, coords
         if value then
             text = value
             for _, opt in ipairs(getOptions()) do
                 if opt.key == value then
                     text = opt.label
                     icon = opt.icon
+                    coords = opt.coords
                     r, g, b = opt.r or r, opt.g or g, opt.b or b
                     break
                 end
@@ -376,6 +401,11 @@ function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onCh
         label:ClearAllPoints()
         if icon then
             ddIcon:SetTexture(icon)
+            if coords then
+                ddIcon:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
+            else
+                ddIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            end
             ddIcon:Show()
             label:SetPoint("LEFT", dd, "LEFT", 26, 0)
         else
@@ -445,50 +475,112 @@ function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onCh
             list[#list + 1] = { key = value, label = value }
         end
         if not noAll then
-            table.insert(list, 1, { key = nil, label = allLabel })
+            table.insert(list, 1, { key = nil, label = allLabel, all = true })
         end
 
-        for i, entry in ipairs(list) do
-            local item = items[i]
-            if not item then
-                item = CreateFrame("Button", nil, popup)
-                item:SetHeight(20)
-                local ihl = item:CreateTexture(nil, "HIGHLIGHT")
-                ihl:SetTexture(WHITE)
-                ihl:SetVertexColor(0.66, 0.70, 0.58, 0.18)
-                ihl:SetAllPoints(item)
-                item.icon = item:CreateTexture(nil, "ARTWORK")
-                item.icon:SetSize(16, 16)
-                item.icon:SetPoint("LEFT", item, "LEFT", 6, 0)
-                item.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-                item.text = item:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-                item:SetScript("OnClick", function(self)
-                    Select(self.key)
-                end)
-                items[i] = item
+        local anyIcon = false
+        for _, e in ipairs(list) do
+            if e.icon then
+                anyIcon = true
             end
-            item.key = entry.key
-            item:SetWidth(width - 2)
-            item:ClearAllPoints()
-            item:SetPoint("TOPLEFT", popup, "TOPLEFT", 1, -1 - (i - 1) * 20)
-            item.text:ClearAllPoints()
-            if entry.icon then
-                item.icon:SetTexture(entry.icon)
-                item.icon:Show()
-                item.text:SetPoint("LEFT", item, "LEFT", 26, 0)
-            else
-                item.icon:Hide()
-                item.text:SetPoint("LEFT", item, "LEFT", 8, 0)
-            end
-            item.text:SetText(entry.label)
-            item.text:SetTextColor(entry.r or 0.87, entry.g or 0.89, entry.b or 0.83)
-            item:Show()
-        end
-        for i = #list + 1, #items do
-            items[i]:Hide()
         end
 
-        popup:SetSize(width, #list * 20 + 2)
+        local shown = #list
+        local scrolls = maxRows and #list > maxRows
+        if scrolls then
+            shown = maxRows
+        end
+        local offset = 0
+        local function Render()
+            local rowW = width - 2 - (scrolls and 8 or 0)
+            for i = 1, shown do
+                local entry = list[offset + i]
+                local item = items[i]
+                if not item then
+                    item = CreateFrame("Button", nil, popup)
+                    item:SetHeight(20)
+                    local ihl = item:CreateTexture(nil, "HIGHLIGHT")
+                    ihl:SetTexture(WHITE)
+                    ihl:SetVertexColor(0.66, 0.70, 0.58, 0.18)
+                    ihl:SetAllPoints(item)
+                    item.icon = item:CreateTexture(nil, "ARTWORK")
+                    item.icon:SetSize(16, 16)
+                    item.icon:SetPoint("LEFT", item, "LEFT", 6, 0)
+                    item.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                    item.text = item:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+                    -- Trennlinie unter dem Eintrag "Alle ..."
+                    item.sep = item:CreateTexture(nil, "OVERLAY")
+                    item.sep:SetTexture(WHITE)
+                    item.sep:SetVertexColor(0.49, 0.54, 0.47, 0.9)
+                    item.sep:SetHeight(1)
+                    item.sep:SetPoint("BOTTOMLEFT", item, "BOTTOMLEFT", 4, 0)
+                    item.sep:SetPoint("BOTTOMRIGHT", item, "BOTTOMRIGHT", -4, 0)
+                    item.right = item:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+                    item.right:SetPoint("RIGHT", item, "RIGHT", -8, 0)
+                    item.right:SetJustifyH("RIGHT")
+                    item:SetScript("OnClick", function(self)
+                        Select(self.key)
+                    end)
+                    items[i] = item
+                end
+                item.key = entry.key
+                item.sep:SetShown(entry.all and true or false)
+                item:SetWidth(rowW)
+                item:ClearAllPoints()
+                item:SetPoint("TOPLEFT", popup, "TOPLEFT", 1, -1 - (i - 1) * 20)
+                item.text:ClearAllPoints()
+                if entry.icon then
+                    item.icon:SetTexture(entry.icon)
+                    if entry.coords then
+                        item.icon:SetTexCoord(entry.coords[1], entry.coords[2], entry.coords[3], entry.coords[4])
+                    else
+                        item.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                    end
+                    item.icon:Show()
+                    item.text:SetPoint("LEFT", item, "LEFT", 26, 0)
+                else
+                    item.icon:Hide()
+                    -- ohne eigenes Symbol bündig mit den Einträgen, die ein Symbol haben
+                    item.text:SetPoint("LEFT", item, "LEFT", anyIcon and 26 or 8, 0)
+                end
+                item.text:SetText(entry.label)
+                item.text:SetTextColor(entry.r or 0.87, entry.g or 0.89, entry.b or 0.83)
+                -- optional: rechtsbündiger Zusatztext (z. B. Anzahl)
+                item.right:SetText(entry.right or "")
+                item.right:SetTextColor(0.64, 0.67, 0.60)
+                item:Show()
+            end
+            for i = shown + 1, #items do
+                items[i]:Hide()
+            end
+            if popup.thumb then
+                popup.thumb:SetShown(scrolls and true or false)
+                if scrolls then
+                    local trackH = shown * 20
+                    local h = math.max(16, trackH * shown / #list)
+                    local y = (trackH - h) * offset / (#list - shown)
+                    popup.thumb:SetHeight(h)
+                    popup.thumb:ClearAllPoints()
+                    popup.thumb:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -2, -1 - y)
+                end
+            end
+        end
+        if not popup.thumb then
+            popup.thumb = popup:CreateTexture(nil, "OVERLAY")
+            popup.thumb:SetTexture(WHITE)
+            popup.thumb:SetVertexColor(0.66, 0.70, 0.58, 0.8)
+            popup.thumb:SetWidth(4)
+        end
+        popup:EnableMouseWheel(true)
+        popup:SetScript("OnMouseWheel", function(_, delta)
+            if scrolls then
+                offset = math.max(0, math.min(#list - shown, offset - delta * 3))
+                Render()
+            end
+        end)
+        Render()
+
+        popup:SetSize(width, shown * 20 + 2)
         popup:ClearAllPoints()
         popup:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -1)
         catcher:Show()
@@ -509,6 +601,282 @@ function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onCh
     end
     dd.Refresh = Refresh
     return dd
+end
+
+-- Seitenmenü mit großen Buttons (Symbol im goldenen Rahmen + Name), wie im Terminplaner.
+-- items: { { id = , text = , icon = } ... }; liefert das Menü-Frame mit :SetActive(id)
+-- Kontextmenü am Mauszeiger (z. B. Rechtsklick). entries: { { text = "...", disabled = bool, onClick = fn }, ... }
+local contextMenu, contextCatcher
+function ns.UI:ShowContextMenu(entries)
+    local WHITE_TEX = "Interface\\Buttons\\WHITE8x8"
+    if not contextMenu then
+        contextCatcher = CreateFrame("Button", nil, UIParent)
+        contextCatcher:SetAllPoints(UIParent)
+        contextCatcher:SetFrameStrata("FULLSCREEN_DIALOG")
+        contextCatcher:RegisterForClicks("AnyUp")
+        contextCatcher:SetScript("OnClick", function()
+            contextMenu:Hide()
+            contextCatcher:Hide()
+        end)
+        contextCatcher:Hide()
+        contextMenu = CreateFrame("Frame", nil, UIParent)
+        contextMenu:SetFrameStrata("TOOLTIP")
+        contextMenu.bg = contextMenu:CreateTexture(nil, "BACKGROUND")
+        contextMenu.bg:SetTexture(WHITE_TEX)
+        contextMenu.bg:SetVertexColor(0.11, 0.14, 0.13, 0.98)
+        contextMenu.bg:SetAllPoints(contextMenu)
+        contextMenu.edges = {}
+        for i = 1, 4 do
+            local e = contextMenu:CreateTexture(nil, "BORDER")
+            e:SetTexture(WHITE_TEX)
+            e:SetVertexColor(0.49, 0.54, 0.47, 1)
+            contextMenu.edges[i] = e
+        end
+        local px = ns:PixelSize(contextMenu.edges[1])
+        contextMenu.edges[1]:SetHeight(px); contextMenu.edges[1]:SetPoint("TOPLEFT"); contextMenu.edges[1]:SetPoint("TOPRIGHT")
+        contextMenu.edges[2]:SetHeight(px); contextMenu.edges[2]:SetPoint("BOTTOMLEFT"); contextMenu.edges[2]:SetPoint("BOTTOMRIGHT")
+        contextMenu.edges[3]:SetWidth(px); contextMenu.edges[3]:SetPoint("TOPLEFT"); contextMenu.edges[3]:SetPoint("BOTTOMLEFT")
+        contextMenu.edges[4]:SetWidth(px); contextMenu.edges[4]:SetPoint("TOPRIGHT"); contextMenu.edges[4]:SetPoint("BOTTOMRIGHT")
+        contextMenu.items = {}
+    end
+    local width = 190
+    for i, entry in ipairs(entries) do
+        local item = contextMenu.items[i]
+        if not item then
+            item = CreateFrame("Button", nil, contextMenu)
+            item:SetHeight(22)
+            local hl = item:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetTexture(WHITE_TEX)
+            hl:SetVertexColor(0.66, 0.70, 0.58, 0.18)
+            hl:SetAllPoints(item)
+            item.text = item:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+            item.text:SetPoint("LEFT", item, "LEFT", 10, 0)
+            item:SetScript("OnClick", function(self)
+                contextMenu:Hide()
+                contextCatcher:Hide()
+                if not self.disabled and type(self.action) == "function" then
+                    self.action()
+                end
+            end)
+            contextMenu.items[i] = item
+        end
+        item.disabled = entry.disabled and true or false
+        item.action = entry.onClick
+        item.text:SetText(entry.text)
+        if item.disabled then
+            item.text:SetTextColor(0.45, 0.48, 0.42)
+        else
+            item.text:SetTextColor(0.87, 0.89, 0.83)
+        end
+        item:ClearAllPoints()
+        item:SetPoint("TOPLEFT", contextMenu, "TOPLEFT", 2, -2 - (i - 1) * 22)
+        item:SetPoint("TOPRIGHT", contextMenu, "TOPRIGHT", -2, -2 - (i - 1) * 22)
+        item:Show()
+    end
+    for i = #entries + 1, #contextMenu.items do
+        contextMenu.items[i]:Hide()
+    end
+    contextMenu:SetSize(width, 4 + #entries * 22)
+    local cx, cy = GetCursorPosition()
+    local scale = UIParent:GetEffectiveScale()
+    contextMenu:ClearAllPoints()
+    contextMenu:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", cx / scale + 4, cy / scale - 4)
+    contextCatcher:Show()
+    contextMenu:Show()
+end
+
+-- Eingabefenster im Addon-Design (verschiebbar, Kopf wie im Hauptfenster).
+-- opts: title, text, accept, maxLetters, width, onAccept = function(text) -> ok, fehlertext
+local inputDialogs = {}
+function ns.UI:ShowInputDialog(opts)
+    local WHITE_TEX = "Interface\\Buttons\\WHITE8x8"
+    local dialogId = opts.id or "Input"
+    if not inputDialogs[dialogId] then
+        local f = CreateFrame("Frame", "AeternumInputDialog" .. dialogId, UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        f:SetFrameStrata("DIALOG")
+        f:SetToplevel(true)
+        f:SetClampedToScreen(true)
+        f:EnableMouse(true)
+        f:SetMovable(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+        f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+        if type(f.SetBackdrop) == "function" then
+            f:SetBackdrop({
+                bgFile = WHITE_TEX,
+                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                tile = true, tileSize = 16, edgeSize = 16,
+                insets = { left = 4, right = 4, top = 4, bottom = 4 },
+            })
+            f:SetBackdropColor(0.09, 0.11, 0.10, 0.98)
+            f:SetBackdropBorderColor(0.49, 0.54, 0.47, 1)
+        end
+        -- Kopf wie im Hauptfenster
+        local head = CreateFrame("Frame", nil, f)
+        head:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -8)
+        head:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
+        head:SetHeight(32)
+        head.bg = head:CreateTexture(nil, "BACKGROUND")
+        head.bg:SetTexture(WHITE_TEX)
+        head.bg:SetVertexColor(0.11, 0.13, 0.13, 1)
+        head.bg:SetAllPoints(head)
+        head.line = head:CreateTexture(nil, "BORDER")
+        head.line:SetTexture(WHITE_TEX)
+        head.line:SetVertexColor(0.72, 0.77, 0.63, 0.55)
+        head.line:SetHeight(ns:PixelSize(head.line))
+        head.line:SetPoint("BOTTOMLEFT")
+        head.line:SetPoint("BOTTOMRIGHT")
+        head.logo = head:CreateTexture(nil, "ARTWORK")
+        head.logo:SetSize(24, 24)
+        head.logo:SetPoint("LEFT", head, "LEFT", 8, 0)
+        head.logo:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Logo.tga")
+        head.name = head:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+        head.name:SetPoint("LEFT", head.logo, "RIGHT", 8, 0)
+        head.name:SetText("Aeternum")
+        local fontPath = head.name:GetFont()
+        if fontPath then
+            head.name:SetFont(fontPath, 16, "OUTLINE")
+        end
+        head.name:SetTextColor(0.93, 0.94, 0.89)
+        head.guild = head:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        head.guild:SetPoint("BOTTOMLEFT", head.name, "BOTTOMRIGHT", 5, 1)
+        head.guild:SetText("– " .. (ns.GUILD_NAME or ""))
+        head.guild:SetTextColor(0.66, 0.70, 0.58)
+        -- Kopf als Griff zum Verschieben
+        head:EnableMouse(true)
+        head:RegisterForDrag("LeftButton")
+        head:SetScript("OnDragStart", function() f:StartMoving() end)
+        head:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
+
+        f.title = f:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+        f.title:SetPoint("TOP", f, "TOP", 0, -52)
+        ns.UI:SetActiveColor(f.title)
+        f.text = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        f.text:SetPoint("TOP", f.title, "BOTTOM", 0, -6)
+        f.text:SetTextColor(0.75, 0.78, 0.70)
+        f.box = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+        f.box:SetAutoFocus(false)
+        f.box:SetSize(270, 22)
+        f.box:SetPoint("TOP", f.text, "BOTTOM", 4, -14)
+        f.err = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        f.err:SetPoint("TOP", f.box, "BOTTOM", -4, -6)
+        f.err:SetTextColor(0.90, 0.45, 0.40)
+        local function Submit()
+            if type(f.onAccept) ~= "function" then
+                f:Hide()
+                return
+            end
+            local ok, err = f.onAccept(f.box:GetText() or "")
+            if ok then
+                f:Hide()
+            else
+                f.err:SetText(err or "")
+                f.box:SetFocus()
+            end
+        end
+        f.accept = ns.UI.CreateButton(f, "OK", 130, 28)
+        f.accept:SetPoint("BOTTOMRIGHT", f, "BOTTOM", -8, 16)
+        f.accept:SetScript("OnClick", Submit)
+        f.text:SetWidth(320)
+        f.cancel = ns.UI.CreateButton(f, "Abbrechen", 130, 28)
+        f.cancel:SetLook("plain")
+        f.cancel:SetPoint("BOTTOMLEFT", f, "BOTTOM", 8, 16)
+        f.cancel:SetScript("OnClick", function() f:Hide() end)
+        f.box:SetScript("OnEnterPressed", Submit)
+        f.box:SetScript("OnEscapePressed", function() f:Hide() end)
+        f.box:SetScript("OnTextChanged", function() f.err:SetText("") end)
+        f:SetScript("OnHide", function(self) self.box:ClearFocus() end)
+        if type(UISpecialFrames) == "table" then
+            table.insert(UISpecialFrames, "AeternumInputDialog" .. dialogId)
+        end
+        inputDialogs[dialogId] = f
+    end
+    local f = inputDialogs[dialogId]
+    local width = opts.width or 360
+    f:SetWidth(width)
+    f.text:SetWidth(width - 40)
+    f.title:SetText(opts.title or "")
+    f.text:SetText(opts.text or "")
+    f.accept.label:SetText(opts.accept or "OK")
+    f.cancel.label:SetText(opts.cancel or "Abbrechen")
+    f.box:SetMaxLetters(opts.maxLetters or 40)
+    f.box:SetText("")
+    f.err:SetText("")
+    f.onAccept = opts.onAccept
+    if opts.noBox then
+        -- reine Ja/Nein-Abfrage ohne Eingabefeld
+        f.box:Hide()
+        local th, xh = tonumber(f.title:GetStringHeight()), tonumber(f.text:GetStringHeight())
+        f:SetHeight(math.ceil(52 + (th and th > 0 and th or 18) + 8 + (xh and xh > 0 and xh or 28) + 22 + 28 + 16))
+        f:Show()
+        f:Raise()
+    else
+        f.box:Show()
+        f:SetHeight(200)
+        f:Show()
+        f:Raise()
+        f.box:SetFocus()
+    end
+end
+
+function ns.UI:CreateSideMenu(parent, items, width, onSelect)
+    local WHITE = "Interface\\Buttons\\WHITE8x8"
+    local menu = CreateFrame("Frame", nil, parent)
+    menu:SetWidth(width)
+    menu.bg = menu:CreateTexture(nil, "BACKGROUND")
+    menu.bg:SetTexture(WHITE)
+    menu.bg:SetVertexColor(0.08, 0.10, 0.09, 1)
+    menu.bg:SetAllPoints(menu)
+    menu.buttons = {}
+    for i, item in ipairs(items) do
+        local b = CreateFrame("Button", nil, menu)
+        b:SetSize(width, 58)
+        b:SetPoint("TOPLEFT", menu, "TOPLEFT", 0, -(i - 1) * 62)
+        b:RegisterForClicks("LeftButtonUp")
+        b.bg = b:CreateTexture(nil, "BACKGROUND")
+        b.bg:SetTexture(WHITE)
+        b.bg:SetAllPoints(b)
+        b.line = b:CreateTexture(nil, "BORDER")
+        b.line:SetTexture(WHITE)
+        b.line:SetHeight(2)
+        b.line:SetPoint("BOTTOMLEFT")
+        b.line:SetPoint("BOTTOMRIGHT")
+        local hl = b:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetTexture(WHITE)
+        hl:SetVertexColor(1, 1, 1, 0.08)
+        hl:SetAllPoints(b)
+        b.icon = b:CreateTexture(nil, "ARTWORK", nil, 2)
+        b.icon:SetSize(34, 34)
+        b.icon:SetPoint("LEFT", b, "LEFT", 14, 0)
+        b.icon:SetTexture(item.icon)
+        b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        b.frame = b:CreateTexture(nil, "ARTWORK", nil, 3)
+        b.frame:SetTexture("Interface\\AddOns\\Aeternum\\Media\\icon_frame.tga")
+        b.frame:SetSize(40, 40)
+        b.frame:SetPoint("CENTER", b.icon, "CENTER", 0, 0)
+        b.label = b:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        b.label:SetPoint("LEFT", b.icon, "RIGHT", 14, 0)
+        b.label:SetText(item.text)
+        b.id = item.id
+        b:SetScript("OnClick", function(self)
+            menu:SetActive(self.id)
+            if type(onSelect) == "function" then
+                onSelect(self.id)
+            end
+        end)
+        menu.buttons[item.id] = b
+    end
+    function menu:SetActive(id)
+        for key, b in pairs(self.buttons) do
+            local active = key == id
+            b.bg:SetVertexColor(active and 0.25 or 0.14, active and 0.31 or 0.17, active and 0.26 or 0.16, 1)
+            b.line:SetVertexColor(0.66, 0.70, 0.58, active and 1 or 0)
+            b.label:SetTextColor(active and 1 or 0.80, active and 0.82 or 0.82, active and 0.30 or 0.74)
+            b.icon:SetAlpha(active and 1 or 0.75)
+        end
+    end
+    return menu
 end
 
 -- Klassen der Gilde als Auswahlfeld
@@ -655,11 +1023,17 @@ local function StyleTabButton(btn, isActive)
     btn.topBorder:SetVertexColor(0, 0, 0, 0)
     btn.rightBorder:SetVertexColor(0, 0, 0, 0)
     btn.bottomBorder:SetVertexColor(0, 0, 0, 0)
-    btn.leftBorder:SetWidth(3)
+    btn.leftBorder:SetWidth(Snap(btn, 3))
+    -- Emblem (Mitglieder) wie im Terminplaner: aktiv heller als inaktiv
+    if btn.embGlow then
+        btn.embGlow:SetAlpha(isActive and 0.3 or 0.22)
+        btn.emb:SetAlpha(isActive and 1 or 0.75)
+        btn.icon:SetAlpha(isActive and 1 or 0.75)
+    end
     if isActive then
         btn.bg:SetVertexColor(0.30, 0.34, 0.31, 1)
         btn.leftBorder:SetVertexColor(0.66, 0.70, 0.58, 1)
-        btn.label:SetTextColor(1, 1, 0.96)
+        ns.UI:SetActiveColor(btn.label)
     else
         btn.bg:SetVertexColor(0.14, 0.17, 0.16, 1)
         btn.leftBorder:SetVertexColor(0, 0, 0, 0)
@@ -669,8 +1043,8 @@ end
 
 local function CreateTabButton(parent, mod)
     local btn = CreateFrame("Button", nil, parent)
-    btn:SetHeight(TAB_BTN_HEIGHT)
-    btn:SetWidth(SidebarW() - 12)
+    btn:SetHeight(Snap(parent, TAB_BTN_HEIGHT))
+    btn:SetWidth(Snap(parent, SidebarW() - 12))
 
     btn.bg = btn:CreateTexture(nil, "BACKGROUND")
     btn.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
@@ -692,7 +1066,7 @@ local function CreateTabButton(parent, mod)
     btn.bottomBorder:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
 
     btn.leftBorder = Edge()
-    btn.leftBorder:SetWidth(3)
+    btn.leftBorder:SetWidth(Snap(btn, 3))
     btn.leftBorder:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
     btn.leftBorder:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
 
@@ -706,14 +1080,36 @@ local function CreateTabButton(parent, mod)
     highlight:SetVertexColor(1, 1, 1, 0.08)
     highlight:SetAllPoints(btn)
 
-    btn.icon = btn:CreateTexture(nil, "ARTWORK")
+    btn.icon = btn:CreateTexture(nil, "ARTWORK", nil, 2)
     btn.icon:SetSize(TAB_ICON_SIZE, TAB_ICON_SIZE)
-    btn.icon:SetPoint("LEFT", btn, "LEFT", 10, 0)
+    btn.icon:SetPoint("LEFT", btn, "LEFT", 12, 0)
     btn.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-    btn.icon:SetTexture(mod.icon or TAB_ICONS[mod.id] or "Interface\\Icons\\INV_Misc_QuestionMark")
+    if mod.id == "members" then
+        -- Gildenemblem (transparent) auf dunklem Logo-Hintergrund, wie im Terminplaner
+        btn.icon:SetTexture("Interface\\Buttons\\WHITE8x8")
+        btn.icon:SetVertexColor(0.19, 0.22, 0.21, 1)
+        btn.icon:SetTexCoord(0, 1, 0, 1)
+        btn.emb = btn:CreateTexture(nil, "ARTWORK", nil, 2)
+        btn.emb:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Emblem.tga")
+        btn.emb:SetSize(TAB_ICON_SIZE * 0.88, TAB_ICON_SIZE * 0.88)
+        btn.emb:SetPoint("CENTER", btn.icon, "CENTER", 0, 0)
+        btn.embGlow = btn:CreateTexture(nil, "ARTWORK", nil, 3)
+        btn.embGlow:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Emblem.tga")
+        btn.embGlow:SetSize(TAB_ICON_SIZE * 0.88, TAB_ICON_SIZE * 0.88)
+        btn.embGlow:SetPoint("CENTER", btn.icon, "CENTER", 0, 0)
+        btn.embGlow:SetBlendMode("ADD")
+        btn.embGlow:SetAlpha(0.19)
+    else
+        btn.icon:SetTexture(mod.icon or TAB_ICONS[mod.id] or "Interface\\Icons\\INV_Misc_QuestionMark")
+    end
+    -- goldener 3D-Rahmen um das Symbol (Media\icon_frame.tga, Rand 3/34 der Symbolgröße)
+    btn.iconFrame = btn:CreateTexture(nil, "ARTWORK", nil, 3)
+    btn.iconFrame:SetTexture("Interface\\AddOns\\Aeternum\\Media\\icon_frame.tga")
+    btn.iconFrame:SetSize(TAB_ICON_SIZE * 40 / 34, TAB_ICON_SIZE * 40 / 34)
+    btn.iconFrame:SetPoint("CENTER", btn.icon, "CENTER", 0, 0)
 
     btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 8, 0)
+    btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 10, 0)
     btn.label:SetPoint("RIGHT", btn, "RIGHT", -6, 0)
     btn.label:SetJustifyH("LEFT")
     btn.label:SetWordWrap(false)
@@ -723,6 +1119,16 @@ local function CreateTabButton(parent, mod)
     btn:SetScript("OnClick", function()
         ns.UI:SelectTab(mod.id)
     end)
+
+    -- Flächen und Kanten nicht am Pixelraster ausrichten: beim Verschieben des Fensters flackern sie sonst leicht
+    for _, region in ipairs({ btn:GetRegions() }) do
+        if type(region.SetSnapToPixelGrid) == "function" then
+            pcall(region.SetSnapToPixelGrid, region, false)
+            if type(region.SetTexelSnappingBias) == "function" then
+                pcall(region.SetTexelSnappingBias, region, 0)
+            end
+        end
+    end
 
     StyleTabButton(btn, false)
     return btn
@@ -735,6 +1141,78 @@ function ns.UI:SetHeaderStats(tabId, text)
     headerStatsByTab[tabId] = type(text) == "string" and text or ""
     if statsText and activeTabId == tabId then
         statsText:SetText(headerStatsByTab[tabId])
+    end
+end
+
+-- Tabs mit mod.visible (Funktion) werden nur angezeigt, wenn sie true liefert; Menü neu anordnen
+function ns.UI:RefreshTabVisibility()
+    if not mainFrame or not tabLayout.top then
+        return
+    end
+    local function Shown(btn)
+        local mod = modulesById[btn.moduleId]
+        if mod and type(mod.visible) == "function" then
+            local ok, res = pcall(mod.visible)
+            return ok and res and true or false
+        end
+        return true
+    end
+    -- Tabs mit mod.badge (Funktion): Anzahl in Klammern hinter dem Namen
+    local sig = {}
+    for _, btn in ipairs(tabButtons) do
+        local mod = modulesById[btn.moduleId]
+        if mod and type(mod.badge) == "function" and not mod.gear then
+            local ok, n = pcall(mod.badge)
+            n = (ok and type(n) == "number" and n > 0) and n or 0
+            sig[#sig + 1] = n
+            if btn.badgeShown ~= n then
+                btn.badgeShown = n
+                btn.label:SetText(n > 0 and (mod.title .. " (" .. n .. ")") or mod.title)
+            end
+        end
+        sig[#sig + 1] = Shown(btn) and 1 or 0
+    end
+    -- nichts geändert (Sichtbarkeit, Zahlen, Größe der Leiste): Anordnung nicht neu setzen
+    local key = table.concat(sig, ",")
+    if key == tabLayout.sig and activeTabId == tabLayout.activeSeen then
+        return
+    end
+    tabLayout.sig, tabLayout.activeSeen = key, activeTabId
+    local y = SIDEBAR_TOP + 2
+    for _, btn in ipairs(tabLayout.top) do
+        btn:ClearAllPoints()
+        if Shown(btn) then
+            btn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", Snap(mainFrame, 18), -Snap(mainFrame, y))
+            btn:Show()
+            y = y + TAB_BTN_HEIGHT + TAB_BTN_GAP
+        else
+            btn:Hide()
+        end
+    end
+    local by = SIDEBAR_BOTTOM + 6
+    if tabLayout.gear then
+        tabLayout.gear:ClearAllPoints()
+        tabLayout.gear:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", Snap(mainFrame, 18), Snap(mainFrame, by))
+        by = by + TAB_BTN_HEIGHT + TAB_BTN_GAP
+    end
+    for i = #tabLayout.bottom, 1, -1 do
+        local btn = tabLayout.bottom[i]
+        btn:ClearAllPoints()
+        if Shown(btn) then
+            btn:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", Snap(mainFrame, 18), Snap(mainFrame, by))
+            btn:Show()
+            by = by + TAB_BTN_HEIGHT + TAB_BTN_GAP
+        else
+            btn:Hide()
+        end
+    end
+    -- aktiver Tab nicht mehr sichtbar: zurück zum ersten Tab
+    local active = activeTabId and modulesById[activeTabId]
+    if active and type(active.visible) == "function" then
+        local ok, res = pcall(active.visible)
+        if not (ok and res) then
+            self:SelectTab(ns.Modules[1] and ns.Modules[1].id)
+        end
     end
 end
 
@@ -946,26 +1424,20 @@ function ns.UI:InitMainFrame()
         mod.Build(child)
     end
 
-    local tabY = SIDEBAR_TOP + 2
+    tabLayout.top = {}
     for _, tabBtn in ipairs(tabButtons) do
-        tabBtn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 18, -tabY)
-        tabY = tabY + TAB_BTN_HEIGHT + TAB_BTN_GAP
-    end
-
-    local bottomY = SIDEBAR_BOTTOM + 6
-    if gearBtn then
-        gearBtn:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 18, bottomY)
-        bottomY = bottomY + TAB_BTN_HEIGHT + TAB_BTN_GAP
+        table.insert(tabLayout.top, tabBtn)
     end
     -- unten angeordnete Einträge: der erste in der Modulreihenfolge steht am weitesten oben
+    tabLayout.bottom = bottomBtns
+    tabLayout.gear = gearBtn
     for i = #bottomBtns, 1, -1 do
-        bottomBtns[i]:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 18, bottomY)
-        bottomY = bottomY + TAB_BTN_HEIGHT + TAB_BTN_GAP
         table.insert(tabButtons, bottomBtns[i])
     end
     if gearBtn then
         table.insert(tabButtons, gearBtn)
     end
+    ns.UI:RefreshTabVisibility()
     ns.UI:ApplyMenuLayout()
 
     CreateDivider(mainFrame, "BOTTOMLEFT", 16, 34, "BOTTOMRIGHT", -16, 34)
@@ -1016,6 +1488,7 @@ function ns.UI:InitMainFrame()
     local initialTab = type(AeternumDB) == "table" and AeternumDB.lastTab or nil
     if #ns.Modules > 0 then
         self:SelectTab(initialTab)
+        self:RefreshTabVisibility()
     end
 
     return mainFrame
@@ -1060,6 +1533,20 @@ ns:RegisterUIReset(function()
     ns.UI:ApplyOpacity()
     ns.UI:ResetPosition()
 end)
+
+-- Hauptfenster öffnen (nicht umschalten) und einen Reiter wählen
+function ns.UI:OpenTab(id)
+    if not mainFrame then
+        self:InitMainFrame()
+    end
+    if not mainFrame then
+        return
+    end
+    if not mainFrame:IsShown() then
+        mainFrame:Show()
+    end
+    self:SelectTab(id)
+end
 
 function ns.UI:OpenSettings()
     if not mainFrame then

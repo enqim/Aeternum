@@ -426,7 +426,6 @@ local function GetOrCreateRow(index)
 
     row.addonHit = CreateFrame("Button", nil, row)
     row.addonHit:SetAllPoints(row.addonIcon)
-    row.addonHit:SetFrameLevel(row:GetFrameLevel() + 3)
     row.addonHit:RegisterForClicks("LeftButtonUp")
     row.addonHit:SetScript("OnEnter", function()
         if row.player and row.player.addonSeen then
@@ -464,7 +463,6 @@ local function GetOrCreateRow(index)
     local function ActionButton(texture, tip, onClick, coord)
         local b = CreateFrame("Button", nil, row)
         b:SetSize(ACTION_SIZE, ACTION_SIZE)
-        b:SetFrameLevel(row:GetFrameLevel() + 3)
         b:RegisterForClicks("LeftButtonUp")
         local tex = b:CreateTexture(nil, "ARTWORK")
         tex:SetAllPoints(b)
@@ -1293,7 +1291,7 @@ local function CreateProfessionDropdown(parent, width, initial, onChange)
     end
     Refresh()
 
-    local POP_W, CARD_H, CARD_GAP = 250, 34, 3
+    local POP_W, CARD_H, CARD_GAP, SEP_GAP = 250, 34, 3, 8
     local popup, catcher
     local cards = {}
     local function Close()
@@ -1312,8 +1310,9 @@ local function CreateProfessionDropdown(parent, width, initial, onChange)
     local function CreateCard(index)
         local card = CreateFrame("Button", nil, popup)
         card:SetHeight(CARD_H)
-        card:SetPoint("TOPLEFT", popup, "TOPLEFT", 4, -4 - (index - 1) * (CARD_H + CARD_GAP))
-        card:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -4, -4 - (index - 1) * (CARD_H + CARD_GAP))
+        local sepGap = index > 1 and SEP_GAP or 0
+        card:SetPoint("TOPLEFT", popup, "TOPLEFT", 4, -4 - (index - 1) * (CARD_H + CARD_GAP) - sepGap)
+        card:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -4, -4 - (index - 1) * (CARD_H + CARD_GAP) - sepGap)
         card:RegisterForClicks("LeftButtonUp")
         card.bg = card:CreateTexture(nil, "BACKGROUND")
         card.bg:SetTexture(WHITE)
@@ -1470,7 +1469,17 @@ local function CreateProfessionDropdown(parent, width, initial, onChange)
             cards[i]:Hide()
         end
 
-        popup:SetHeight(8 + #entries * (CARD_H + CARD_GAP) - CARD_GAP)
+        popup:SetHeight(8 + #entries * (CARD_H + CARD_GAP) - CARD_GAP + (#entries > 1 and SEP_GAP or 0))
+        -- Trennlinie unter "Alle Berufe"
+        if not popup.sep then
+            popup.sep = popup:CreateTexture(nil, "OVERLAY")
+            popup.sep:SetTexture(WHITE)
+            popup.sep:SetVertexColor(0.49, 0.54, 0.47, 0.9)
+            popup.sep:SetHeight(1)
+            popup.sep:SetPoint("TOPLEFT", popup, "TOPLEFT", 8, -4 - (CARD_H + CARD_GAP) - math.floor(SEP_GAP / 2) + 2)
+            popup.sep:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -8, -4 - (CARD_H + CARD_GAP) - math.floor(SEP_GAP / 2) + 2)
+        end
+        popup.sep:SetShown(#entries > 1)
         popup:ClearAllPoints()
         popup:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -1)
         catcher:Show()
@@ -1824,24 +1833,24 @@ local function Build(parent)
     emptyText:Hide()
 
     ns:RegisterRosterListener(function()
-        if not (rootFrame and rootFrame:IsVisible()) then
-            return
-        end
         if classDropdown and type(classDropdown.Refresh) == "function" then
             classDropdown:Refresh()
         end
         if profDropdown and type(profDropdown.Refresh) == "function" then
             profDropdown:Refresh()
         end
-        RefreshList(false)
+        if rootFrame and rootFrame:IsVisible() then
+            UpdateCraftersHeaderStat()
+            RefreshList(false)
+        end
     end)
 
     if type(ns.RegisterSyncListener) == "function" then
         ns:RegisterSyncListener(function()
-            if not (rootFrame and rootFrame:IsVisible()) then
-                return
+            if rootFrame and rootFrame:IsVisible() then
+                UpdateCraftersHeaderStat()
+                RefreshList(false)
             end
-            RefreshList(false)
         end)
     end
 

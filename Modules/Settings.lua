@@ -5,11 +5,13 @@ local SLIDER_NAME = "AeternumTransparencySlider"
 local sliderRef
 local labelRef
 local iconsCheck
+local optionChecks = {}
+local SyncChar = function() end
 local initializing = false
 
 if type(StaticPopupDialogs) == "table" then
     StaticPopupDialogs["AETERNUM_CONFIRM_RESET_SETTINGS"] = {
-        text = "Alle Aeternum-Einstellungen (Filter, Fensterbreite und -position, Transparenz, Menüsymbole, Minimap-Button) auf Standard zurücksetzen? Gespeicherte Daten bleiben erhalten.",
+        text = "Alle Aeternum-Einstellungen (Filter, Fensterbreite und -position, Transparenz, Menüsymbole, Terminerinnerungen, Minimap-Button) auf Standard zurücksetzen? Gespeicherte Daten bleiben erhalten.",
         button1 = "Ja",
         button2 = "Nein",
         OnAccept = function()
@@ -31,21 +33,65 @@ local function SyncSlider()
     if iconsCheck then
         iconsCheck:SetChecked(ns.UI:GetMenuIcons())
     end
+    local P = ns.Planner
+    if P and P.GetOption then
+        for key, c in pairs(optionChecks) do
+            c:SetChecked(P.GetOption(key))
+        end
+    end
     sliderRef:SetValue(current)
     labelRef:SetText(string.format("Transparenz des Fensters: %d %%", current))
     initializing = false
 end
 
-local function Build(parent)
-    local title = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -8)
-    title:SetText("Einstellungen")
-    title:SetTextColor(0.72, 0.77, 0.63)
+local function Build(root)
+    -- Reiter "Allgemein" (bisherige Einstellungen) und "Termine"
+    -- Seitenmenü links (wie im Terminplaner): Allgemein und Termine
+    local MENU_W = 184
+    local parent = CreateFrame("Frame", nil, root)
+    parent:SetPoint("TOPLEFT", root, "TOPLEFT", MENU_W + 14, 0)
+    parent:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", 0, 0)
+    local termine = CreateFrame("Frame", nil, root)
+    termine:SetPoint("TOPLEFT", root, "TOPLEFT", MENU_W + 14, 0)
+    termine:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", 0, 0)
+    termine:Hide()
+    local charPage = CreateFrame("Frame", nil, root)
+    charPage:SetPoint("TOPLEFT", root, "TOPLEFT", MENU_W + 14, 0)
+    charPage:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", 0, 0)
+    charPage:Hide()
 
-    local function CreatePanel(y, height, heading)
-        local panel = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-        panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, y)
-        panel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, y)
+    local menu
+    local function ShowTab(which)
+        parent:SetShown(which == "general")
+        termine:SetShown(which == "termine")
+        charPage:SetShown(which == "char")
+        if menu then
+            menu:SetActive(which)
+        end
+    end
+    menu = ns.UI:CreateSideMenu(root, {
+        { id = "general", text = "Allgemein", icon = "Interface\\Icons\\INV_Misc_Gear_01" },
+        { id = "char", text = "Profil", icon = "Interface\\Icons\\INV_Misc_QuestionMark" },
+        { id = "termine", text = "Termine", icon = "Interface\\AddOns\\Aeternum\\Media\\calendar_icon.tga" },
+    }, MENU_W, ShowTab)
+    ns.SettingsShowTab = ShowTab
+    menu:SetPoint("TOPLEFT", root, "TOPLEFT", 0, 0)
+    menu:SetPoint("BOTTOMLEFT", root, "BOTTOMLEFT", 0, 0)
+
+    -- side: nil = volle Breite, "left"/"right" = linke/rechte Hälfte
+    local function CreatePanel(y, height, heading, page, side)
+        page = page or parent
+        local panel = CreateFrame("Frame", nil, page, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        if side == "left" then
+            panel:SetPoint("TOPLEFT", page, "TOPLEFT", 8, y)
+            panel:SetPoint("TOPRIGHT", page, "TOP", -4, y)
+        elseif side == "right" then
+            panel:SetPoint("TOPLEFT", page, "TOP", 4, y)
+            panel:SetPoint("TOPRIGHT", page, "TOPRIGHT", -8, y)
+        else
+            panel:SetPoint("TOPLEFT", page, "TOPLEFT", 8, y)
+            panel:SetPoint("TOPRIGHT", page, "TOPRIGHT", -8, y)
+        end
         panel:SetHeight(height)
         if type(panel.SetBackdrop) == "function" then
             panel:SetBackdrop({
@@ -68,7 +114,7 @@ local function Build(parent)
     end
 
     -- Abschnitt 1: Darstellung
-    local look = CreatePanel(-44, 150, "Darstellung")
+    local look = CreatePanel(-8, 150, "Darstellung", nil, "left")
 
     labelRef = look:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     labelRef:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -40)
@@ -99,6 +145,9 @@ local function Build(parent)
 
     local hint = look:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hint:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -112)
+    hint:SetPoint("RIGHT", look, "RIGHT", -14, 0)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(true)
     hint:SetTextColor(0.75, 0.78, 0.70)
     hint:SetText("0 % = undurchsichtig (Standard), höchstens 50 % durchsichtig.")
 
@@ -111,14 +160,17 @@ local function Build(parent)
     end)
 
     -- Abschnitt 2: Hauptmenü
-    local menu = CreatePanel(-214, 80, "Hauptmenü")
+    local menuPanel = CreatePanel(-8, 150, "Hauptmenü", nil, "right")
 
-    iconsCheck = CreateFrame("CheckButton", "AeternumMenuIconsCheck", menu, "UICheckButtonTemplate")
+    iconsCheck = CreateFrame("CheckButton", "AeternumMenuIconsCheck", menuPanel, "UICheckButtonTemplate")
     iconsCheck:SetSize(24, 24)
-    iconsCheck:SetPoint("TOPLEFT", menu, "TOPLEFT", 12, -36)
+    iconsCheck:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 12, -36)
     iconsCheck:SetChecked(ns.UI:GetMenuIcons())
-    local iconsLabel = menu:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local iconsLabel = menuPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     iconsLabel:SetPoint("LEFT", iconsCheck, "RIGHT", 4, 0)
+    iconsLabel:SetPoint("RIGHT", menuPanel, "RIGHT", -10, 0)
+    iconsLabel:SetJustifyH("LEFT")
+    iconsLabel:SetWordWrap(false)
     iconsLabel:SetTextColor(0.87, 0.89, 0.83)
     iconsLabel:SetText("Symbole im Hauptmenü anzeigen")
     iconsCheck:SetScript("OnClick", function(self)
@@ -126,16 +178,19 @@ local function Build(parent)
     end)
 
     -- Abschnitt 3: Zurücksetzen
-    local reset = CreatePanel(-314, 120, "Zurücksetzen")
+    local reset = CreatePanel(-168, 130, "Zurücksetzen")
 
     local resetHint = reset:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     resetHint:SetPoint("TOPLEFT", reset, "TOPLEFT", 14, -40)
+    resetHint:SetPoint("RIGHT", reset, "RIGHT", -14, 0)
+    resetHint:SetJustifyH("LEFT")
+    resetHint:SetWordWrap(true)
     resetHint:SetTextColor(0.75, 0.78, 0.70)
-    resetHint:SetText("Setzt Filter, Fensterbreite/-höhe, Position, Transparenz, Menüsymbole und Minimap-Button auf Standard.")
+    resetHint:SetText("Setzt Filter, Fensterbreite/-höhe, Position, Transparenz, Menüsymbole, Terminerinnerungen und Minimap-Button auf Standard.")
 
     local resetButton = CreateFrame("Button", "AeternumResetSettingsButton", reset, "UIPanelButtonTemplate")
     resetButton:SetSize(200, 24)
-    resetButton:SetPoint("TOPLEFT", reset, "TOPLEFT", 14, -72)
+    resetButton:SetPoint("TOPLEFT", reset, "TOPLEFT", 14, -84)
     resetButton:SetText("Auf Standard zurücksetzen")
     resetButton:SetScript("OnClick", function()
         if type(StaticPopup_Show) == "function" then
@@ -143,15 +198,385 @@ local function Build(parent)
         end
     end)
 
+    -- Reiter "Termine": Erinnerungsfenster
+    local rem = CreatePanel(-8, 190, "Erinnerungen", termine)
+    local function Check(name, y, text, key)
+        local c = CreateFrame("CheckButton", name, rem, "UICheckButtonTemplate")
+        c:SetSize(24, 24)
+        c:SetPoint("TOPLEFT", rem, "TOPLEFT", 12, y)
+        local l = rem:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        l:SetPoint("LEFT", c, "RIGHT", 4, 0)
+        l:SetPoint("RIGHT", rem, "RIGHT", -10, 0)
+        l:SetJustifyH("LEFT")
+        l:SetWordWrap(false)
+        l:SetTextColor(0.87, 0.89, 0.83)
+        l:SetText(text)
+        c:SetScript("OnClick", function(self)
+            if ns.Planner and ns.Planner.SetOption then
+                ns.Planner.SetOption(key, self:GetChecked() and true or false)
+            end
+        end)
+        optionChecks[key] = c
+    end
+    Check("AeternumOptInvite", -36, "Einladungsfenster für Raids anzeigen", "invite")
+    Check("AeternumOptDay", -66, "Erinnerung am Termintag (alle 2 Stunden)", "day")
+    Check("AeternumOptHour", -96, "Erinnerung in den letzten 2 Stunden vor Beginn (stündlich)", "hour")
+    Check("AeternumOptSoon", -126, "Erinnerung in den letzten 30 Minuten vor Beginn (alle 10 Minuten)", "soon")
+    local remHint = rem:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    remHint:SetPoint("TOPLEFT", rem, "TOPLEFT", 14, -160)
+    remHint:SetPoint("RIGHT", rem, "RIGHT", -14, 0)
+    remHint:SetJustifyH("LEFT")
+    remHint:SetWordWrap(true)
+    remHint:SetTextColor(0.75, 0.78, 0.70)
+    remHint:SetText("Meldungen über verschobene oder abgesagte Termine bleiben immer aktiv.")
+
+    -- Reiter "Profil": Deine Rolle | Discord, darunter Twinks
+    local role = CreatePanel(-8, 176, "Deine Rolle", charPage, "left")
+    local roleHint = role:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    roleHint:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -34)
+    roleHint:SetPoint("RIGHT", role, "RIGHT", -14, 0)
+    roleHint:SetJustifyH("LEFT")
+    roleHint:SetWordWrap(true)
+    roleHint:SetTextColor(0.75, 0.78, 0.70)
+    roleHint:SetText("Standard im ganzen Addon. Bei einem Termin kannst du trotzdem eine andere Rolle wählen.")
+    local ROLE_NAMES = { T = "Tank", H = "Heiler", D = "Schaden" }
+    local roleButtons = {}
+    local rx = 14
+    for _, key in ipairs({ "T", "H", "D" }) do
+        local b = ns.UI.CreateButton(role, "", 88, 30)
+        ns.UI.RoleIconButton(b, key, 18)
+        b.label:SetFontObject("GameFontNormalSmall")
+        b.label:SetText(ROLE_NAMES[key])
+        b:SetPoint("TOPLEFT", role, "TOPLEFT", rx, -78)
+        b:SetScript("OnClick", function()
+            ns:SetOwnRole(key)
+            SyncChar()
+        end)
+        roleButtons[key] = b
+        rx = rx + 92
+    end
+    local roleSource = role:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    roleSource:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -114)
+    roleSource:SetPoint("RIGHT", role, "RIGHT", -14, 0)
+    roleSource:SetJustifyH("LEFT")
+    roleSource:SetWordWrap(true)
+    roleSource:SetTextColor(0.87, 0.89, 0.83)
+    local useNote = ns.UI.CreateButton(role, "Gildennotiz verwenden", 160, 22)
+    useNote:SetLook("plain")
+    useNote:SetPoint("BOTTOMLEFT", role, "BOTTOMLEFT", 14, 10)
+    useNote:SetScript("OnClick", function()
+        ns:SetOwnRole(nil)
+        SyncChar()
+    end)
+
+    -- Discord: wird an die Gilde gesendet (außer es kommt aus dem zentralen Mapping)
+    local disc = CreatePanel(-8, 176, "Discord", charPage, "right")
+    local discHint = disc:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    discHint:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -34)
+    discHint:SetPoint("RIGHT", disc, "RIGHT", -14, 0)
+    discHint:SetJustifyH("LEFT")
+    discHint:SetWordWrap(true)
+    discHint:SetTextColor(0.75, 0.78, 0.70)
+    local discBox = CreateFrame("EditBox", "AeternumSettingsDiscordBox", disc, "InputBoxTemplate")
+    discBox:SetSize(200, 22)
+    discBox:SetAutoFocus(false)
+    discBox:SetMaxLetters(32)
+    discBox:SetPoint("TOPLEFT", disc, "TOPLEFT", 20, -80)
+    local discValue = disc:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    discValue:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -84)
+    discValue:SetTextColor(0.87, 0.89, 0.83)
+    local discSave = ns.UI.CreateButton(disc, "Discord speichern", 160, 26)
+    discSave:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -114)
+    local discFeedback = disc:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    discFeedback:SetPoint("TOPLEFT", discSave, "BOTTOMLEFT", 0, -4)
+    discFeedback:SetTextColor(0.40, 0.90, 0.40)
+    local function SaveDiscord()
+        discBox:ClearFocus()
+        if ns:SaveOwnDiscord(discBox:GetText() or "") then
+            discFeedback:SetText("Gespeichert & gesendet")
+        end
+    end
+    discSave:SetScript("OnClick", SaveDiscord)
+    discBox:SetScript("OnEnterPressed", SaveDiscord)
+    discBox:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+    end)
+    local function SyncDiscord()
+        discFeedback:SetText("")
+        if type(ns.GetOwnDiscordInfo) ~= "function" then
+            discBox:Hide(); discSave:Hide(); discValue:Hide()
+            return
+        end
+        local text, mapped = ns:GetOwnDiscordInfo()
+        if mapped then
+            discBox:Hide()
+            discSave:Hide()
+            discValue:SetText(text)
+            discValue:Show()
+            discHint:SetText("Aus dem zentralen Mapping, hier nicht änderbar.")
+        else
+            discValue:Hide()
+            discBox:SetText(text or "")
+            discBox:Show()
+            discSave:Show()
+            discHint:SetText("Wird an die Gilde gesendet und in der Mitgliederliste angezeigt.")
+        end
+    end
+
+    -- Twinks: Liste aller eigenen Charaktere, Main oben. Rechtsklick: Als Main setzen / Entfernen
+    local tw = CreatePanel(-192, 128, "Twinks", charPage)
+    tw:ClearAllPoints()
+    tw:SetPoint("TOPLEFT", charPage, "TOPLEFT", 8, -192)
+    tw:SetPoint("BOTTOMRIGHT", charPage, "BOTTOMRIGHT", -8, 8)
+    local twHint = tw:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    twHint:SetPoint("TOPLEFT", tw, "TOPLEFT", 14, -32)
+    twHint:SetPoint("RIGHT", tw, "RIGHT", -14, 0)
+    twHint:SetJustifyH("LEFT")
+    twHint:SetWordWrap(true)
+    twHint:SetTextColor(0.55, 0.59, 0.50)
+    twHint:SetText("Rechtsklick auf einen Charakter: als Main setzen oder entfernen.  * = nicht in der Gilde.  Die Gildennotiz gilt als Vorgabe, bis du die Liste selbst änderst.")
+
+    local ROW_H, MAX_ROWS = 28, 12
+    local twRows = {}
+    local twOffset = 0
+    local twData = { list = {}, main = nil, current = "", meta = {} }
+    local function ShowRowMenu(name)
+        ns.UI:ShowContextMenu({
+            { text = "Als Main setzen", onClick = function()
+                ns:SetOwnMain(name)
+            end },
+            { text = "Entfernen", disabled = name == twData.current, onClick = function()
+                -- Sicherheitsabfrage Ja/Nein
+                if type(StaticPopup_Show) == "function" then
+                    StaticPopup_Show("AETERNUM_REMOVE_TWINK", name, nil, name)
+                else
+                    ns:RemoveOwnTwink(name)
+                end
+            end },
+        })
+    end
+    for i = 1, MAX_ROWS do
+        local row = CreateFrame("Button", nil, tw)
+        row:SetHeight(ROW_H)
+        row:RegisterForClicks("RightButtonUp")
+        row:EnableMouseWheel(true)
+        row.hl = row:CreateTexture(nil, "HIGHLIGHT")
+        row.hl:SetTexture("Interface\\Buttons\\WHITE8x8")
+        row.hl:SetVertexColor(0.66, 0.70, 0.58, 0.16)
+        row.hl:SetAllPoints(row)
+        -- Zeilenoptik wie in der Mitgliederliste: Twinks leicht getönt, dünne Trennlinie unter jeder Zeile
+        row.bg = row:CreateTexture(nil, "BACKGROUND")
+        row.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
+        row.bg:SetAllPoints(row)
+        row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        row.name:SetPoint("LEFT", row, "LEFT", 8, 0)
+        row.name:SetWidth(190)
+        row.name:SetJustifyH("LEFT")
+        row.name:SetWordWrap(false)
+        row.level = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        row.level:SetPoint("LEFT", row, "LEFT", 204, 0)
+        row.level:SetWidth(50)
+        row.level:SetJustifyH("LEFT")
+        row.tag = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        row.tag:SetPoint("LEFT", row, "LEFT", 262, 0)
+        row.tag:SetJustifyH("LEFT")
+        row.sep = row:CreateTexture(nil, "OVERLAY")
+        row.sep:SetTexture("Interface\\Buttons\\WHITE8x8")
+        row.sep:SetVertexColor(0.55, 0.60, 0.52, 0.28)
+        row.sep:SetHeight(ns:PixelSize(row.sep))
+        row.sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+        row.sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+        row:SetScript("OnClick", function(self, button)
+            -- Der Main braucht kein Menü (ist schon Main und lässt sich nicht entfernen)
+            if button == "RightButton" and self.charName and self.charName ~= twData.main then
+                ShowRowMenu(self.charName)
+            end
+        end)
+        row:SetScript("OnMouseWheel", function(_, delta)
+            twOffset = math.max(0, twOffset - delta)
+            ns.OwnProfileChangedHook()
+        end)
+        twRows[i] = row
+    end
+
+    local twMsg = tw:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    twMsg:SetTextColor(0.90, 0.45, 0.40)
+    local addTw = ns.UI.CreateButton(tw, "Twink hinzufügen", 160, 26)
+    addTw:SetPoint("BOTTOMLEFT", tw, "BOTTOMLEFT", 14, 10)
+    addTw:SetScript("OnClick", function()
+        twMsg:SetText("")
+        ns.UI:ShowInputDialog({
+            title = "Twink hinzufügen",
+            text = "Name des Charakters (auch außerhalb der Gilde)",
+            accept = "Hinzufügen",
+            maxLetters = 40,
+            onAccept = function(text)
+                local ok, res = ns:AddOwnTwink(text)
+                if ok == "confirm" then
+                    -- nicht in der Gilde: Namen zur Kontrolle bestätigen lassen
+                    ns.UI:ShowInputDialog({
+                        id = "Confirm",
+                        title = "Nicht in der Gilde",
+                        text = string.format("„%s“ ist nicht in der Gilde. Das Addon kann nicht prüfen, ob es den Charakter gibt. Ist der Name richtig geschrieben?", res),
+                        accept = "Ja, hinzufügen",
+                        cancel = "Nein",
+                        noBox = true,
+                        onAccept = function()
+                            local ok2, err2 = ns:AddOwnTwink(res, true)
+                            if not ok2 and ns.OwnProfileMessage then
+                                ns.OwnProfileMessage(err2)
+                            end
+                            return true
+                        end,
+                    })
+                    return true
+                end
+                return ok, res
+            end,
+        })
+    end)
+    local resetTw = ns.UI.CreateButton(tw, "Twinks zurücksetzen", 170, 26)
+    resetTw:SetLook("plain")
+    resetTw:SetPoint("LEFT", addTw, "RIGHT", 10, 0)
+    resetTw:SetScript("OnClick", function()
+        ns:AskResetTwinks()
+    end)
+    resetTw:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("Twinks zurücksetzen", 1, 0.82, 0)
+            GameTooltip:AddLine("Verwirft deine Änderungen und liest Main und Twinks neu aus den Gildennotizen ein.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end
+    end)
+    resetTw:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    twMsg:SetPoint("LEFT", resetTw, "RIGHT", 12, 0)
+    ns.OwnProfileMessage = function(text)
+        twMsg:SetText(text or "")
+    end
+
+    local function SyncTwinks()
+        if type(ns.GetOwnCharacters) ~= "function" then
+            return
+        end
+        local list, mainName, currentPlayer, meta = ns:GetOwnCharacters()
+        twData.list, twData.main, twData.current, twData.meta = list, mainName, currentPlayer, meta
+        local areaH = (tw:GetHeight() or 0) - 62 - 46
+        local visible = math.max(3, math.min(MAX_ROWS, math.floor(areaH / ROW_H)))
+        twOffset = math.max(0, math.min(twOffset, math.max(0, #list - visible)))
+        for i = 1, MAX_ROWS do
+            local row = twRows[i]
+            local name = (i <= visible) and list[twOffset + i] or nil
+            if name then
+                local info = ns:GetCharInfo(name)
+                local r, g, b = ns:GetClassColor(info.class, nil, 0.75, 0.77, 0.72)
+                row.charName = name
+                row.name:SetText(name .. (info.inGuild == false and "*" or ""))
+                row.name:SetTextColor(r, g, b)
+                row.level:SetText(info.level and tostring(info.level) or "")
+                row.level:SetTextColor(0.75, 0.78, 0.70)
+                if name == mainName then
+                    row.tag:SetText("Main")
+                    row.tag:SetTextColor(ns.UI.ACTIVE[1], ns.UI.ACTIVE[2], ns.UI.ACTIVE[3])
+                elseif meta[name] == "note" then
+                    row.tag:SetText("aus Gildennotiz")
+                    row.tag:SetTextColor(0.55, 0.59, 0.50)
+                else
+                    row.tag:SetText("")
+                end
+                if name == mainName then
+                    row.bg:SetVertexColor(0.46, 0.53, 0.47, 0)
+                else
+                    row.bg:SetVertexColor(0.66, 0.70, 0.58, 0.09)
+                end
+                row.sep:Show()
+                row:ClearAllPoints()
+                row:SetPoint("TOPLEFT", tw, "TOPLEFT", 10, -62 - (i - 1) * ROW_H)
+                row:SetPoint("TOPRIGHT", tw, "TOPRIGHT", -10, -62 - (i - 1) * ROW_H)
+                row:Show()
+            else
+                row.charName = nil
+                row:Hide()
+            end
+        end
+    end
+    tw:SetScript("OnSizeChanged", function()
+        SyncTwinks()
+    end)
+    ns.OwnProfileChangedHook = function()
+        SyncChar()
+    end
+
+    function SyncChar()
+        SyncDiscord()
+        SyncTwinks()
+        local current = ns:GetOwnRole()
+        for key, b in pairs(roleButtons) do
+            b:SetLook(current == key and "active" or "plain")
+        end
+        local own = ns:GetOwnName()
+        local noteRole = ns:GetNoteRole(own)
+        local saved = ns:GetOwnRoleSetting()
+        if saved then
+            roleSource:SetText("Im Addon gewählt: " .. ROLE_NAMES[saved] .. (noteRole and (" (Gildennotiz: " .. ROLE_NAMES[noteRole] .. ")") or ""))
+        elseif noteRole then
+            roleSource:SetText("Aus der Gildennotiz übernommen: " .. ROLE_NAMES[noteRole])
+        else
+            roleSource:SetText("In der Gildennotiz steht keine eindeutige Rolle. Bitte hier eine wählen.")
+        end
+        useNote:SetShown(saved ~= nil)
+        -- Menü-Symbol: Porträt des eigenen Charakters
+        local b = menu and menu.buttons and menu.buttons.char
+        if b and b.icon and type(SetPortraitTexture) == "function" then
+            pcall(SetPortraitTexture, b.icon, "player")
+            b.icon:SetTexCoord(0, 1, 0, 1)
+        end
+    end
+
+    ShowTab("general")
     SyncSlider()
+    SyncChar()
 end
 
 ns:RegisterUIReset(function()
     SyncSlider()
+    SyncChar()
 end)
 
 local function OnShow()
     SyncSlider()
+    SyncChar()
+end
+
+if type(StaticPopupDialogs) == "table" then
+    StaticPopupDialogs["AETERNUM_REMOVE_TWINK"] = {
+        text = "Möchtest du %s wirklich aus deiner Twink-Liste entfernen?",
+        button1 = YES or "Ja",
+        button2 = NO or "Nein",
+        OnAccept = function(_, data)
+            if type(data) == "string" then
+                ns:RemoveOwnTwink(data)
+            end
+        end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+    }
+end
+
+-- Öffnet Einstellungen direkt im gewünschten Reiter ("general", "char", "termine")
+function ns:OpenSettingsTab(which)
+    ns.UI:SelectTab("settings")
+    if type(ns.SettingsShowTab) == "function" then
+        ns.SettingsShowTab(which)
+        SyncChar()
+    end
 end
 
 ns:RegisterModule({
