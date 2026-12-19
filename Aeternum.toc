@@ -27,6 +27,7 @@ lua\BiS_Consumables.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
+Modules\Feedback.lua
 Modules\Crafters.lua
 Modules\BiS.lua
 Modules\GroupFinder.lua

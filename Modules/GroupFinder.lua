@@ -257,6 +257,11 @@ end
 local function DefaultRoles()
     local class = PlayerClass()
     local allowed = CLASS_ROLES[class] or { D = true }
+    -- im Addon gewählte Standardrolle (Einstellungen, sonst eindeutige Gildennotiz), sofern die Klasse sie kann
+    local own = type(ns.GetOwnRole) == "function" and ns:GetOwnRole() or nil
+    if own and allowed[own] then
+        return { [own] = true }
+    end
     local only, count = nil, 0
     for r in pairs(allowed) do
         only, count = r, count + 1
@@ -299,6 +304,13 @@ local function MyRoles()
         end
     end
     return DefaultRoles()
+end
+
+-- gespeicherte Rollenauswahl dieses Charakters verwerfen, damit die Standardrolle gilt
+function GF:ResetOwnRoles()
+    if db and type(db.rolesByChar) == "table" then
+        db.rolesByChar[OwnName()] = nil
+    end
 end
 
 local function SaveRoles(set)

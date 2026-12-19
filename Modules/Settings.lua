@@ -5,6 +5,8 @@ local SLIDER_NAME = "AeternumTransparencySlider"
 local sliderRef
 local labelRef
 local iconsCheck
+local roleStatus
+local SyncRole = function() end
 local initializing = false
 
 if type(StaticPopupDialogs) == "table" then
@@ -34,6 +36,7 @@ local function SyncSlider()
     sliderRef:SetValue(current)
     labelRef:SetText(string.format("Transparenz des Fensters: %d %%", current))
     initializing = false
+    SyncRole()
 end
 
 local function Build(parent)
@@ -42,10 +45,18 @@ local function Build(parent)
     title:SetText("Einstellungen")
     title:SetTextColor(0.72, 0.77, 0.63)
 
-    local function CreatePanel(y, height, heading)
+    local function CreatePanel(y, height, heading, half)
         local panel = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-        panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, y)
-        panel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, y)
+        if half == "left" then
+            panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, y)
+            panel:SetPoint("TOPRIGHT", parent, "TOP", -4, y)
+        elseif half == "right" then
+            panel:SetPoint("TOPLEFT", parent, "TOP", 4, y)
+            panel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, y)
+        else
+            panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, y)
+            panel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, y)
+        end
         panel:SetHeight(height)
         if type(panel.SetBackdrop) == "function" then
             panel:SetBackdrop({
@@ -68,7 +79,7 @@ local function Build(parent)
     end
 
     -- Abschnitt 1: Darstellung
-    local look = CreatePanel(-44, 150, "Darstellung")
+    local look = CreatePanel(-44, 150, "Darstellung", "left")
 
     labelRef = look:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     labelRef:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -40)
@@ -109,6 +120,48 @@ local function Build(parent)
             ns.UI:SetTransparency(percent / 100)
         end
     end)
+
+    -- Abschnitt 1b: Standardrolle des aktuellen Charakters (Gruppensuche, Mitgliederliste)
+    local role = CreatePanel(-44, 150, "Meine Standardrolle", "right")
+    local roleHint = role:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    roleHint:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -34)
+    roleHint:SetPoint("RIGHT", role, "RIGHT", -14, 0)
+    roleHint:SetJustifyH("LEFT")
+    roleHint:SetWordWrap(true)
+    roleHint:SetTextColor(0.75, 0.78, 0.70)
+    roleHint:SetText("Gilt für den aktuellen Charakter in Gruppensuche und Mitgliederliste.")
+    local roleButtons = {}
+    for i, def in ipairs({ { "T", "Tank" }, { "H", "Heiler" }, { "D", "DD" } }) do
+        local b = ns.UI.CreateButton(role, def[2], 88, 30)
+        b:SetPoint("TOPLEFT", role, "TOPLEFT", 14 + (i - 1) * 94, -66)
+        b:SetScript("OnClick", function()
+            ns:SetOwnRole(def[1])
+            SyncRole()
+        end)
+        roleButtons[def[1]] = b
+    end
+    local useNote = ns.UI.CreateButton(role, "Gildennotiz verwenden", 160, 22)
+    useNote:SetLook("plain")
+    useNote:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -102)
+    useNote:SetScript("OnClick", function()
+        ns:SetOwnRole(nil)
+        SyncRole()
+    end)
+    roleStatus = role:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    roleStatus:SetPoint("LEFT", useNote, "RIGHT", 10, 0)
+    roleStatus:SetTextColor(0.55, 0.59, 0.50)
+    SyncRole = function()
+        local setting = type(ns.GetOwnRoleSetting) == "function" and ns:GetOwnRoleSetting() or nil
+        for key, b in pairs(roleButtons) do
+            b:SetLook(setting == key and "active" or "plain")
+        end
+        if setting then
+            roleStatus:SetText("")
+        else
+            local noteRole = type(ns.GetOwnRole) == "function" and ns:GetOwnRole() or nil
+            roleStatus:SetText(noteRole and ("Notiz: " .. ({ T = "Tank", H = "Heiler", D = "DD" })[noteRole]) or "Keine Vorgabe")
+        end
+    end
 
     -- Abschnitt 2: Hauptmenü
     local menu = CreatePanel(-214, 80, "Hauptmenü")
