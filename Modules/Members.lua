@@ -438,7 +438,7 @@ local function RefreshOwnProfileUI(forceDiscord)
         discordValueText:Show()
     end
     if discordHintText then
-        discordHintText:SetText(hasMappedDiscord and "Aus zentralem Mapping" or "Ändern unter Einstellungen > Profil")
+        discordHintText:SetText("Profil anpassen unter Einstellungen > Profil")
     end
 
     local canPromote = (currentPlayer ~= "" and mainName ~= currentPlayer)
@@ -2441,6 +2441,25 @@ local function Build(parent)
     discordValueText:SetWordWrap(false)
     discordValueText:SetTextColor(0.87, 0.89, 0.83)
     discordValueText:Hide()
+
+    -- Tooltip auf Discord-Zeile: Hinweis, wenn der Name aus dem zentralen Mapping kommt
+    local discordHover = CreateFrame("Frame", nil, profilePanel)
+    discordHover:EnableMouse(true)
+    discordHover:SetPoint("TOPLEFT", discordLabel, "TOPLEFT", 0, 0)
+    discordHover:SetPoint("BOTTOMRIGHT", discordValueText, "BOTTOMRIGHT", 0, 0)
+    discordHover:SetScript("OnEnter", function(self)
+        if hasMappedDiscord and GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText("Discord", 1, 0.82, 0)
+            GameTooltip:AddLine("Aus dem zentralen Mapping, keine manuelle Änderung möglich.", 0.87, 0.89, 0.83, true)
+            GameTooltip:Show()
+        end
+    end)
+    discordHover:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
 
     discordHintText = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     discordHintText:SetJustifyH("LEFT")
