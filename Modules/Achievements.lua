@@ -213,6 +213,14 @@ local function GetOrCreateRow(index)
     row.right:SetJustifyH("RIGHT")
     row.right:SetWordWrap(false)
 
+    -- Rolle des Spielers (nur in der Spielerliste unter einem Boss)
+    row.roleIcons = {}
+    for i = 1, 3 do
+        local t = row:CreateTexture(nil, "ARTWORK")
+        t:SetSize(14, 14)
+        row.roleIcons[i] = t
+    end
+
     row.barBg = row:CreateTexture(nil, "ARTWORK")
     row.barBg:SetTexture(WHITE)
     row.barBg:SetVertexColor(0.05, 0.06, 0.05, 0.9)
@@ -234,12 +242,18 @@ local function GetOrCreateRow(index)
     return row
 end
 
+local ROLE_TEXTURE = "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES"
+local ROLE_BOX = { Tank = { 0, 19, 22, 41 }, Heiler = { 20, 39, 1, 20 }, DD = { 20, 39, 22, 41 } }
+
 local function ResetRow(row)
     row.icon:Hide()
     row.check:Hide()
     row.barBg:Hide()
     row.barFill:Hide()
     row.right:SetText("")
+    for _, t in ipairs(row.roleIcons) do
+        t:Hide()
+    end
     row.label:ClearAllPoints()
     row.right:ClearAllPoints()
 end
@@ -335,8 +349,27 @@ local function RefreshList(resetScroll)
             row.bg:SetVertexColor(0.05, 0.06, 0.05, 0.35)
             row.hl:Hide()
             row.label:SetFontObject("GameFontNormalSmall")
-            row.label:SetPoint("LEFT", row, "LEFT", 64, 0)
-            row.label:SetWidth(math.max(100, width - 200))
+            -- Rollensymbole vor dem Spielernamen (Rolle laut Gildennotiz bzw. Standardrolle)
+            local roles = ns:GetGuildRoles()
+            local roleText = roles and roles[ns:StripRealm(d.player.name)]
+            local n = 0
+            if type(roleText) == "string" then
+                for word in roleText:gmatch("[^/]+") do
+                    local box = ROLE_BOX[word]
+                    if box and n < 3 then
+                        n = n + 1
+                        local t = row.roleIcons[n]
+                        t:SetTexture(ROLE_TEXTURE)
+                        t:SetTexCoord(box[1] / 64, box[2] / 64, box[3] / 64, box[4] / 64)
+                        t:ClearAllPoints()
+                        t:SetPoint("LEFT", row, "LEFT", 64 + (n - 1) * 16, 0)
+                        t:Show()
+                    end
+                end
+            end
+            local nameX = 64 + (n > 0 and n * 16 + 2 or 0)
+            row.label:SetPoint("LEFT", row, "LEFT", nameX, 0)
+            row.label:SetWidth(math.max(100, width - 200 - (nameX - 64)))
             row.label:SetText(d.player.name)
             row.label:SetTextColor(ns:GetClassColor(d.player.class, nil, 0.87, 0.89, 0.83))
             row.right:SetFontObject("GameFontNormalSmall")

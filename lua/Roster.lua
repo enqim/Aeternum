@@ -5,6 +5,8 @@ ns.rosterVersion = 0
 
 local NOTIFY_DELAY = 3.0
 local REQUEST_MIN_GAP = 10
+local MIN_REBUILD_GAP = 4
+local forceBuild = false
 
 local ROLE_WORDS = {
     tank = "Tank",
@@ -175,6 +177,7 @@ end
 
 function ns.Roster:RefreshNow()
     dirty = true
+    forceBuild = true
     return ns:GetRoster()
 end
 
@@ -183,6 +186,16 @@ function ns:GetRoster(maxAge)
     if snap and (not dirty or (maxAge and (t - builtAt) < maxAge)) then
         return snap
     end
+    -- Aufbau kostet einige Millisekunden: bei geladener Liste höchstens alle MIN_REBUILD_GAP Sekunden
+    if snap and snap.loaded and not forceBuild and (t - builtAt) < MIN_REBUILD_GAP then
+        -- später nachholen, damit die letzte Änderung nicht untergeht
+        if not notifyPending then
+            notifyPending = true
+            After(MIN_REBUILD_GAP - (t - builtAt) + 0.1, FireListeners)
+        end
+        return snap
+    end
+    forceBuild = false
     local fresh = Build()
     if not snap or fresh.signature ~= lastSignature then
         snap = fresh

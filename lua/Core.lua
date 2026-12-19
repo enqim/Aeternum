@@ -123,14 +123,29 @@ function ns:StripRealm(name)
     return name:match("^[^-]+") or name
 end
 
+local lowerCache, lowerCacheCount = {}, 0
+
 function ns:LowerUTF8(text)
     if type(text) ~= "string" then
         return ""
+    end
+    -- reiner ASCII-Text: string.lower reicht, die UTF-8-Ersetzungen wären wirkungslos
+    if not string.find(text, "[\128-\255]") then
+        return string.lower(text)
+    end
+    local cached = lowerCache[text]
+    if cached then
+        return cached
     end
     local lowered = string.lower(text)
     for upperChar, lowerChar in pairs(UTF8_UPPER_TO_LOWER) do
         lowered = lowered:gsub(upperChar, lowerChar)
     end
+    if lowerCacheCount >= 4000 then
+        lowerCache, lowerCacheCount = {}, 0
+    end
+    lowerCache[text] = lowered
+    lowerCacheCount = lowerCacheCount + 1
     return lowered
 end
 
