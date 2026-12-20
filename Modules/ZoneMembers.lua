@@ -44,6 +44,7 @@ local function SetStatusTexture(tex, info)
     end
 end
 local HIDDEN = 5
+local DND = 4 -- "Bitte nicht stören": Flüstern und Einladen aus der Liste gesperrt
 local MSG = "ZS"
 local QUERY_GAP = 120
 local statuses = {} -- Status der anderen: Name -> 1..5
@@ -637,7 +638,11 @@ local function ShowRowTip(row)
         t.icon:Show()
         t.status:ClearAllPoints()
         t.status:SetPoint("LEFT", t.icon, "RIGHT", 6, 0)
-        t.status:SetText(info.label)
+        if e.status == DND then
+            t.status:SetText(info.label .. " |cff9a9aa0(Flüstern und Einladen gesperrt)|r")
+        else
+            t.status:SetText(info.label)
+        end
         t.status:Show()
         width = math.max(width, ICON + 6 + t.status:GetStringWidth())
         y = y - lineH
@@ -865,7 +870,7 @@ local function Build()
             end
         end)
         r:SetScript("OnClick", function(self, button)
-            if not self.entry or self.entry.isSelf then
+            if not self.entry or self.entry.isSelf or self.entry.status == DND then
                 return
             end
             if button == "RightButton" then
