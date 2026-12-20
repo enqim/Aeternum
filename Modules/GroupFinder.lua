@@ -28,36 +28,38 @@ local GF = {}
 ns.GroupFinder = GF
 
 local W = {} -- Fenster- und Listenreferenzen gebündelt (Lua-Limit: 60 Upvalues je Funktion, 200 Locals je Datei)
-local WHITE = "Interface\\Buttons\\WHITE8x8"
-local MODULE_ID = "groupfinder"
-local MSG = "LFG"
-local STALE_AFTER = 600 -- Einträge ohne Lebenszeichen (offline) verfallen nach 10 Minuten
-local OFFLINE_LIMIT = 600 -- länger offline: eigene Suche und Anmeldungen beim nächsten Login beenden
-local HEARTBEAT = 60
-local TITLE_CHARS, NOTE_CHARS = 30, 40
-local ICON_SIZE = 16
+local C = {} -- Konstanten gebündelt (Lua-Limit: höchstens 200 Locals je Datei, Ziel unter 140)
+C.WHITE = "Interface\\Buttons\\WHITE8x8"
+C.MODULE_ID = "groupfinder"
+C.MSG = "LFG"
+C.STALE_AFTER = 600 -- Einträge ohne Lebenszeichen (offline) verfallen nach 10 Minuten
+C.OFFLINE_LIMIT = 600 -- länger offline: eigene Suche und Anmeldungen beim nächsten Login beenden
+C.HEARTBEAT = 60
+C.TITLE_CHARS = 30
+C.NOTE_CHARS = 40
+C.ICON_SIZE = 16
 
 local ROLES = { T = "Tank", H = "Heiler", D = "Schaden" }
 local ROLE_ORDER = { "T", "H", "D" }
 -- Rollen-Symbole wie in der Gruppensuche des Clients (Textur 64x64, Pixelbereiche links, rechts, oben, unten)
-local ROLE_TEXTURE = "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES"
-local ROLE_ICON = { T = ROLE_TEXTURE, H = ROLE_TEXTURE, D = ROLE_TEXTURE }
-local ROLE_PIXELS = { T = { 0, 19, 22, 41 }, H = { 20, 39, 1, 20 }, D = { 20, 39, 22, 41 } }
-local ROLE_BIG_TEXTURE = "Interface\\LFGFrame\\UI-LFG-ICON-ROLES"
-local ROLE_BIG_GRID = { T = { 1, 2 }, H = { 2, 1 }, D = { 2, 2 } }
+C.ROLE_TEXTURE = "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES"
+C.ROLE_ICON = { T = C.ROLE_TEXTURE, H = C.ROLE_TEXTURE, D = C.ROLE_TEXTURE }
+C.ROLE_PIXELS = { T = { 0, 19, 22, 41 }, H = { 20, 39, 1, 20 }, D = { 20, 39, 22, 41 } }
+C.ROLE_BIG_TEXTURE = "Interface\\LFGFrame\\UI-LFG-ICON-ROLES"
+C.ROLE_BIG_GRID = { T = { 1, 2 }, H = { 2, 1 }, D = { 2, 2 } }
 local function SetBigRoleTexture(tex, role)
-    local gx, gy = ROLE_BIG_GRID[role][1], ROLE_BIG_GRID[role][2]
+    local gx, gy = C.ROLE_BIG_GRID[role][1], C.ROLE_BIG_GRID[role][2]
     local cell = 67 / 256
-    tex:SetTexture(ROLE_BIG_TEXTURE)
+    tex:SetTexture(C.ROLE_BIG_TEXTURE)
     tex:SetTexCoord((gx - 1) * cell, gx * cell, (gy - 1) * cell, gy * cell)
 end
 local function SetRoleTexture(tex, role)
-    local px = ROLE_PIXELS[role]
-    tex:SetTexture(ROLE_TEXTURE)
+    local px = C.ROLE_PIXELS[role]
+    tex:SetTexture(C.ROLE_TEXTURE)
     tex:SetTexCoord(px[1] / 64, px[2] / 64, px[3] / 64, px[4] / 64)
 end
 -- Welche Rollen eine Klasse überhaupt übernehmen kann (Tank-/Heiler-Spec vorhanden)
-local CLASS_ROLES = {
+C.CLASS_ROLES = {
     WARRIOR = { T = true, D = true },
     PALADIN = { T = true, H = true, D = true },
     DRUID = { T = true, H = true, D = true },
@@ -69,7 +71,7 @@ local CLASS_ROLES = {
     WARLOCK = { D = true },
 }
 -- Talentreihenfolge (Reiter 1-3) in Classic und die Rolle(n) des Specs
-local TALENT_ROLES = {
+C.TALENT_ROLES = {
     WARRIOR = { "D", "D", "T" },
     PALADIN = { "H", "T", "D" },
     PRIEST = { "H", "H", "D" },
@@ -112,17 +114,17 @@ for _, r in ipairs(ns.Raids and ns.Raids.list or {}) do
     end
 end
 
-local CATS = {
+C.CATS = {
     { id = "dungeon", label = "Dungeon", list = DUNGEONS },
     { id = "raid", label = "Schlachtzug", list = RAIDS },
     { id = "custom", label = "Benutzerdefiniert" },
 }
-local DEF = { dungeon = {}, raid = {} }
+C.DEF = { dungeon = {}, raid = {} }
 for _, e in ipairs(DUNGEONS) do
-    DEF.dungeon[e[1]] = { key = e[1], name = e[2], min = e[3], max = e[4], size = 5 }
+    C.DEF.dungeon[e[1]] = { key = e[1], name = e[2], min = e[3], max = e[4], size = 5 }
 end
 for _, e in ipairs(RAIDS) do
-    DEF.raid[e[1]] = { key = e[1], name = e[2], min = e[3], max = e[4], size = e[5] }
+    C.DEF.raid[e[1]] = { key = e[1], name = e[2], min = e[3], max = e[4], size = e[5] }
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -178,7 +180,7 @@ end
 
 -- Rollenstring ("TD") aus Auswahltabelle, nur gültige Rollen der Klasse
 local function RoleString(set)
-    local allowed = CLASS_ROLES[PlayerClass()] or {}
+    local allowed = C.CLASS_ROLES[PlayerClass()] or {}
     local s = ""
     for _, r in ipairs(ROLE_ORDER) do
         if set and set[r] and allowed[r] then
@@ -222,7 +224,7 @@ end
 -- ohne eindeutige Talentverteilung gilt Schaden.
 local function DefaultRoles()
     local class = PlayerClass()
-    local allowed = CLASS_ROLES[class] or { D = true }
+    local allowed = C.CLASS_ROLES[class] or { D = true }
     -- im Addon gewählte Standardrolle (Einstellungen, sonst eindeutige Gildennotiz), sofern die Klasse sie kann
     local own = type(ns.GetOwnRole) == "function" and ns:GetOwnRole() or nil
     if own and allowed[own] then
@@ -235,7 +237,7 @@ local function DefaultRoles()
     if count == 1 then
         return { [only] = true }
     end
-    local tabs = TALENT_ROLES[class]
+    local tabs = C.TALENT_ROLES[class]
     if tabs then
         local best, bestPoints, tie = nil, 0, false
         for index, roles in ipairs(tabs) do
@@ -309,8 +311,8 @@ local function RoleIcons(str)
     end
     local out = {}
     for r in str:gmatch("[THD]") do
-        out[#out + 1] = string.format("|T%s:%d:%d:0:0:64:64:%d:%d:%d:%d|t", ROLE_TEXTURE, ICON_SIZE, ICON_SIZE,
-            ROLE_PIXELS[r][1], ROLE_PIXELS[r][2], ROLE_PIXELS[r][3], ROLE_PIXELS[r][4])
+        out[#out + 1] = string.format("|T%s:%d:%d:0:0:64:64:%d:%d:%d:%d|t", C.ROLE_TEXTURE, C.ICON_SIZE, C.ICON_SIZE,
+            C.ROLE_PIXELS[r][1], C.ROLE_PIXELS[r][2], C.ROLE_PIXELS[r][3], C.ROLE_PIXELS[r][4])
     end
     return table.concat(out, "")
 end
@@ -370,7 +372,7 @@ local function ActivityName(g)
     if g.cat == "custom" then
         return g.title ~= "" and g.title or "Benutzerdefiniert"
     end
-    local d = DEF[g.cat] and DEF[g.cat][g.act]
+    local d = C.DEF[g.cat] and C.DEF[g.cat][g.act]
     return d and InstanceName(d) or g.act
 end
 
@@ -402,13 +404,13 @@ end
 -- 2. die per Addon mitgeteilte Rolle (LFG|R im Gruppenkanal), 3. die Rolle aus der Anmeldung,
 -- 4. Klassen mit nur einer möglichen Rolle (Jäger, Schurke, Magier, Hexenmeister: Schaden), sonst Schaden.
 local partyRoles = {} -- [Name] = { role, seen } (von anderen Addon-Nutzern in der Gruppe)
-local ASSIGNED = { TANK = "T", HEALER = "H", DAMAGER = "D" }
+C.ASSIGNED = { TANK = "T", HEALER = "H", DAMAGER = "D" }
 
 local function RoleOfUnit(unit, name, isSelf)
     if type(UnitGroupRolesAssigned) == "function" then
         local ok, assigned = pcall(UnitGroupRolesAssigned, unit)
-        if ok and ASSIGNED[assigned] then
-            return ASSIGNED[assigned]
+        if ok and C.ASSIGNED[assigned] then
+            return C.ASSIGNED[assigned]
         end
     end
     -- In einer Gruppe zählt nur EINE Rolle je Mitglied (Mehrfachauswahl gibt es nur bei Einzelanmeldungen)
@@ -434,7 +436,7 @@ local function RoleOfUnit(unit, name, isSelf)
         end
     end
     local _, class = UnitClass(unit)
-    local allowed = CLASS_ROLES[class]
+    local allowed = C.CLASS_ROLES[class]
     if allowed then
         local only, count = nil, 0
         for role in pairs(allowed) do
@@ -497,8 +499,8 @@ local function SendPlayer()
     end
     players[p.leader] = p
     local function Compose(note)
-        return table.concat({ MSG, "P", p.cat, p.act, Clean(p.title, TITLE_CHARS), p.min, p.max, p.role,
-            p.class, p.level, Clean(note, NOTE_CHARS), p.startAt or 0 }, "|")
+        return table.concat({ C.MSG, "P", p.cat, p.act, Clean(p.title, C.TITLE_CHARS), p.min, p.max, p.role,
+            p.class, p.level, Clean(note, C.NOTE_CHARS), p.startAt or 0 }, "|")
     end
     local text = Compose(p.note)
     if #text > 250 then
@@ -518,8 +520,8 @@ local function SendGroup()
     end
     groups[g.leader] = g
     local function Compose(note)
-        return table.concat({ MSG, "G", g.cat, g.act, Clean(g.title, TITLE_CHARS), g.min, g.max,
-            table.concat(g.members, ","), Clean(note, NOTE_CHARS),
+        return table.concat({ C.MSG, "G", g.cat, g.act, Clean(g.title, C.TITLE_CHARS), g.min, g.max,
+            table.concat(g.members, ","), Clean(note, C.NOTE_CHARS),
             g.need.T .. "," .. g.need.H .. "," .. g.need.D, g.startAt or 0 }, "|")
     end
     local text = Compose(g.note)
@@ -534,7 +536,7 @@ local function SendApplication(leader)
     if role == "" then
         return
     end
-    Send(table.concat({ MSG, "A", leader, role, PlayerClass() or "", PlayerLevel() }, "|"))
+    Send(table.concat({ C.MSG, "A", leader, role, PlayerClass() or "", PlayerLevel() }, "|"))
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -558,7 +560,7 @@ local function SyncMembership()
     local alone = IsAlone()
     if wasAlone and not alone then
         for leader in pairs(db.applied) do
-            Send(table.concat({ MSG, "W", leader }, "|"))
+            Send(table.concat({ C.MSG, "W", leader }, "|"))
             if apps[leader] then
                 apps[leader][me] = nil
             end
@@ -576,7 +578,7 @@ local function SyncMembership()
         local ok, v = pcall(UnitIsGroupLeader, "player")
         isLeader = ok and v and true or false
     end
-    Send(MSG .. "|X")
+    Send(C.MSG .. "|X")
     players[me], groups[me] = nil, nil
     if s.solo and not isLeader then
         -- als Spieler in eine fremde Gruppe aufgenommen: Eintrag beenden
@@ -622,7 +624,7 @@ local function SendPartyRoles()
         return
     end
     local channel = (type(IsInRaid) == "function" and IsInRaid()) and "RAID" or "PARTY"
-    ns.Sync:Enqueue(MSG .. "|R|" .. role, channel)
+    ns.Sync:Enqueue(C.MSG .. "|R|" .. role, channel)
 end
 
 local function Relevant(leader)
@@ -675,7 +677,7 @@ local function HandleGroup(parts, sender)
     if cat ~= "dungeon" and cat ~= "raid" and cat ~= "custom" then
         return
     end
-    local d = cat ~= "custom" and DEF[cat][act] or nil
+    local d = cat ~= "custom" and C.DEF[cat][act] or nil
     if cat ~= "custom" and not d then
         return
     end
@@ -685,9 +687,9 @@ local function HandleGroup(parts, sender)
     end
     local g = {
         leader = sender, cat = cat, act = cat == "custom" and "" or act,
-        title = Clean(parts[5], TITLE_CHARS),
+        title = Clean(parts[5], C.TITLE_CHARS),
         min = ToNumber(parts[6], 0, 70, 0), max = ToNumber(parts[7], 0, 70, 0),
-        members = members, note = Clean(parts[9] or "", NOTE_CHARS), seen = Now(),
+        members = members, note = Clean(parts[9] or "", C.NOTE_CHARS), seen = Now(),
         need = { T = 0, H = 0, D = 0 },
         startAt = ToNumber(parts[11], 0, 4102444800, 0),
     }
@@ -715,7 +717,7 @@ local function HandlePlayer(parts, sender)
     if cat ~= "dungeon" and cat ~= "raid" and cat ~= "custom" then
         return
     end
-    local d = cat ~= "custom" and DEF[cat][act] or nil
+    local d = cat ~= "custom" and C.DEF[cat][act] or nil
     if cat ~= "custom" and not d then
         return
     end
@@ -728,9 +730,9 @@ local function HandlePlayer(parts, sender)
     end
     local p = {
         leader = sender, cat = cat, act = cat == "custom" and "" or act,
-        title = Clean(parts[5], TITLE_CHARS), min = ToNumber(parts[6], 0, 70, 0), max = ToNumber(parts[7], 0, 70, 0),
+        title = Clean(parts[5], C.TITLE_CHARS), min = ToNumber(parts[6], 0, 70, 0), max = ToNumber(parts[7], 0, 70, 0),
         role = role, class = class, level = ToNumber(parts[10], 1, 70, 0),
-        note = Clean(parts[11] or "", NOTE_CHARS), startAt = ToNumber(parts[12], 0, 4102444800, 0), seen = Now(),
+        note = Clean(parts[11] or "", C.NOTE_CHARS), startAt = ToNumber(parts[12], 0, 4102444800, 0), seen = Now(),
     }
     if d then
         p.min, p.max = d.min, d.max
@@ -821,7 +823,7 @@ local function OnMessage(parts, channel, sender)
 end
 
 if ns.Sync and type(ns.Sync.RegisterHandler) == "function" then
-    ns.Sync:RegisterHandler(MSG, OnMessage)
+    ns.Sync:RegisterHandler(C.MSG, OnMessage)
 end
 GF.OnMessage = OnMessage
 
@@ -850,7 +852,7 @@ local function StopSearch()
     groups[me] = nil
     players[me] = nil
     apps[me] = nil
-    Send(MSG .. "|X")
+    Send(C.MSG .. "|X")
     UpdateMini()
     RefreshPage()
 end
@@ -880,13 +882,13 @@ local function Withdraw(leader)
     if apps[leader] then
         apps[leader][OwnName()] = nil
     end
-    Send(table.concat({ MSG, "W", leader }, "|"))
+    Send(table.concat({ C.MSG, "W", leader }, "|"))
     UpdateMini()
     RefreshPage()
 end
 
 -- Anfrage im Gildenchat (nur auf Klick, eigene Gruppe oder Gruppe, bei der man angemeldet ist)
-local CHAT_COOLDOWN = 120 -- Sperre des Chat-Buttons in Sekunden
+C.CHAT_COOLDOWN = 120 -- Sperre des Chat-Buttons in Sekunden
 local chatReadyAt = 0
 
 local function ChatRemaining()
@@ -895,7 +897,7 @@ end
 
 local Remaining
 
-local CHAT_ROLE = { T = "Tank", H = "Heiler", D = "DD" }
+C.CHAT_ROLE = { T = "Tank", H = "Heiler", D = "DD" }
 
 -- Startzeit als "18.12. 20:00" (leer, wenn keine gesetzt ist)
 local function StartText(g)
@@ -929,7 +931,7 @@ local function GuildText(leader)
         local parts = {}
         for _, role in ipairs(ROLE_ORDER) do
             if rem[role] > 0 then
-                parts[#parts + 1] = string.format("%s %d", CHAT_ROLE[role], rem[role])
+                parts[#parts + 1] = string.format("%s %d", C.CHAT_ROLE[role], rem[role])
             end
         end
         local what = #parts > 0 and table.concat(parts, ", ") or "Mitspieler gesucht"
@@ -959,7 +961,7 @@ local function PostToGuild(leader)
     end
     local ok = pcall(SendChatMessage, text, "GUILD")
     if ok then
-        chatReadyAt = Now() + CHAT_COOLDOWN
+        chatReadyAt = Now() + C.CHAT_COOLDOWN
         if db then
             db.chatReadyAt = chatReadyAt
         end
@@ -1187,7 +1189,7 @@ local function GetMiniSection(i)
     sec.chat:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Im Gildenchat posten", 1, 0.82, 0)
-        GameTooltip:AddLine(string.format("Cooldown: %d Sekunden", CHAT_COOLDOWN), 0.64, 0.67, 0.60)
+        GameTooltip:AddLine(string.format("Cooldown: %d Sekunden", C.CHAT_COOLDOWN), 0.64, 0.67, 0.60)
         GameTooltip:Show()
     end)
     sec.chat:SetScript("OnLeave", function()
@@ -1218,7 +1220,7 @@ local function EnsureMini()
     end)
     if type(mini.SetBackdrop) == "function" then
         mini:SetBackdrop({
-            bgFile = WHITE,
+            bgFile = C.WHITE,
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true, tileSize = 16, edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
@@ -1315,7 +1317,7 @@ function GF.Open()
         ns.UI:ToggleMainFrame()
     end
     if ns.UI and type(ns.UI.SelectTab) == "function" then
-        ns.UI:SelectTab(MODULE_ID)
+        ns.UI:SelectTab(C.MODULE_ID)
     end
     if mini then
         mini:Hide()
@@ -1330,7 +1332,8 @@ W.actRows, W.grpRows, W.appRows = {}, {}, {}
 W.catButtons = {}
 W.roleButtons = {}
 -- Rechtsklick-Menü der Aktivitätsliste (in Build gesetzt)
-local BOTTOM_BASE_HEIGHT, TITLE_ROW_HEIGHT = 134, 44
+C.BOTTOM_BASE_HEIGHT = 134
+C.TITLE_ROW_HEIGHT = 44
 
 W.needBoxes = {}
 local refreshPending = false
@@ -1339,7 +1342,7 @@ local function MakePanel(parent)
     local panel = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
     if type(panel.SetBackdrop) == "function" then
         panel:SetBackdrop({
-            bgFile = WHITE,
+            bgFile = C.WHITE,
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true, tileSize = 16, edgeSize = 16,
             insets = { left = 4, right = 4, top = 4, bottom = 4 },
@@ -1370,13 +1373,13 @@ MakeFlatButton = function(parent, text, width, height)
     btn:SetSize(width, height or 24)
     btn:RegisterForClicks("LeftButtonUp")
     btn.bg = btn:CreateTexture(nil, "BACKGROUND")
-    btn.bg:SetTexture(WHITE)
+    btn.bg:SetTexture(C.WHITE)
     btn.bg:SetAllPoints(btn)
     ns:PixelSize(btn.bg) -- Pixel-Snapping aus (verhindert Flackern beim Verschieben)
     local function Line()
         local t = btn:CreateTexture(nil, "BORDER")
         ns:PixelSize(t)
-        t:SetTexture(WHITE)
+        t:SetTexture(C.WHITE)
         t:SetVertexColor(0.29, 0.33, 0.31, 0.80)
         return t
     end
@@ -1394,12 +1397,12 @@ MakeFlatButton = function(parent, text, width, height)
     right:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
     right:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
     btn.bottomBorder = btn:CreateTexture(nil, "BORDER")
-    btn.bottomBorder:SetTexture(WHITE)
+    btn.bottomBorder:SetTexture(C.WHITE)
     ns:PixelSize(btn.bottomBorder)
     btn.bottomBorder:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
     btn.bottomBorder:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
     local hl = btn:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetTexture(WHITE)
+    hl:SetTexture(C.WHITE)
     hl:SetVertexColor(1, 1, 1, 0.08)
     hl:SetAllPoints(btn)
     btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
@@ -1435,13 +1438,13 @@ local function MakeCenterEdit(parent, width, numeric, maxLetters)
         box:SetNumeric(true)
     end
     local bg = box:CreateTexture(nil, "BACKGROUND")
-    bg:SetTexture(WHITE)
+    bg:SetTexture(C.WHITE)
     bg:SetAllPoints(box)
     bg:SetVertexColor(0.05, 0.06, 0.06, 0.85)
     local function Line(a, b, c, d)
         local t = box:CreateTexture(nil, "BORDER")
         ns:PixelSize(t)
-        t:SetTexture(WHITE)
+        t:SetTexture(C.WHITE)
         t:SetVertexColor(0.29, 0.33, 0.31, 0.80)
         t:SetPoint(a, box, a, 0, 0)
         t:SetPoint(b, box, b, 0, 0)
@@ -1472,10 +1475,10 @@ end
 
 local function ActivityList()
     local out = {}
-    for _, cat in ipairs(CATS) do
+    for _, cat in ipairs(C.CATS) do
         if cat.id == category and cat.list then
             for _, e in ipairs(cat.list) do
-                local d = DEF[category][e[1]]
+                local d = C.DEF[category][e[1]]
                 if (db and db.showAll) or (PlayerLevel() >= d.min and PlayerLevel() <= d.max) then
                     out[#out + 1] = d
                 end
@@ -1504,11 +1507,11 @@ local function GetActRow(i)
     row:SetHeight(26)
     row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row.hl = row:CreateTexture(nil, "HIGHLIGHT")
-    row.hl:SetTexture(WHITE)
+    row.hl:SetTexture(C.WHITE)
     row.hl:SetVertexColor(0.66, 0.70, 0.58, 0.12)
     row.hl:SetAllPoints(row)
     row.sel = row:CreateTexture(nil, "BACKGROUND")
-    row.sel:SetTexture(WHITE)
+    row.sel:SetTexture(C.WHITE)
     row.sel:SetVertexColor(0.30, 0.34, 0.31, 0.9)
     row.sel:SetAllPoints(row)
     row.range = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
@@ -1602,7 +1605,7 @@ local function GetRow(pool, parent, i)
         GameTooltip:Hide()
     end)
     row.bg = row:CreateTexture(nil, "BACKGROUND")
-    row.bg:SetTexture(WHITE)
+    row.bg:SetTexture(C.WHITE)
     row.bg:SetAllPoints(row)
     pool[i] = row
     return row
@@ -1651,57 +1654,57 @@ local function SortedPlayers()
 end
 
 -- Rechtsklick-Menü für Spieler (Nachricht senden, Gruppeneinladung)
-local menuFrame, menuCatcher, menuTitle, menuName, menuInvite
+local M = {} -- Kontextmenü der Spielerzeilen: frame, catcher, title, name, invite
 local function HideMenu()
-    if menuFrame then
-        menuFrame:Hide()
-        menuCatcher:Hide()
+    if M.menuFrame then
+        M.menuFrame:Hide()
+        M.menuCatcher:Hide()
     end
 end
 
 local function EnsureMenu()
-    if menuFrame then
+    if M.menuFrame then
         return
     end
-    menuCatcher = CreateFrame("Button", nil, UIParent)
-    menuCatcher:SetAllPoints(UIParent)
-    menuCatcher:SetFrameStrata("FULLSCREEN_DIALOG")
-    menuCatcher:RegisterForClicks("AnyUp")
-    menuCatcher:SetScript("OnClick", HideMenu)
-    menuCatcher:Hide()
-    menuFrame = CreateFrame("Frame", "AeternumGroupFinderMenu", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    menuFrame:SetSize(170, 82)
-    menuFrame:SetFrameStrata("FULLSCREEN_DIALOG")
-    menuFrame:SetFrameLevel(menuCatcher:GetFrameLevel() + 5)
-    menuFrame:EnableMouse(true)
-    if type(menuFrame.SetBackdrop) == "function" then
-        menuFrame:SetBackdrop({
-            bgFile = WHITE,
+    M.menuCatcher = CreateFrame("Button", nil, UIParent)
+    M.menuCatcher:SetAllPoints(UIParent)
+    M.menuCatcher:SetFrameStrata("FULLSCREEN_DIALOG")
+    M.menuCatcher:RegisterForClicks("AnyUp")
+    M.menuCatcher:SetScript("OnClick", HideMenu)
+    M.menuCatcher:Hide()
+    M.menuFrame = CreateFrame("Frame", "AeternumGroupFinderMenu", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    M.menuFrame:SetSize(170, 82)
+    M.menuFrame:SetFrameStrata("FULLSCREEN_DIALOG")
+    M.menuFrame:SetFrameLevel(M.menuCatcher:GetFrameLevel() + 5)
+    M.menuFrame:EnableMouse(true)
+    if type(M.menuFrame.SetBackdrop) == "function" then
+        M.menuFrame:SetBackdrop({
+            bgFile = C.WHITE,
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true, tileSize = 16, edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
         })
-        menuFrame:SetBackdropColor(0.07, 0.08, 0.08, 0.96)
-        menuFrame:SetBackdropBorderColor(0.50, 0.54, 0.46, 1)
+        M.menuFrame:SetBackdropColor(0.07, 0.08, 0.08, 0.96)
+        M.menuFrame:SetBackdropBorderColor(0.50, 0.54, 0.46, 1)
     end
-    menuTitle = menuFrame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    menuTitle:SetPoint("TOPLEFT", menuFrame, "TOPLEFT", 12, -10)
-    menuTitle:SetPoint("RIGHT", menuFrame, "RIGHT", -12, 0)
-    menuTitle:SetJustifyH("LEFT")
+    M.menuTitle = M.menuFrame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    M.menuTitle:SetPoint("TOPLEFT", M.menuFrame, "TOPLEFT", 12, -10)
+    M.menuTitle:SetPoint("RIGHT", M.menuFrame, "RIGHT", -12, 0)
+    M.menuTitle:SetJustifyH("LEFT")
     local function Item(text, y, onClick)
-        local b = CreateFrame("Button", nil, menuFrame)
+        local b = CreateFrame("Button", nil, M.menuFrame)
         b:SetHeight(20)
-        b:SetPoint("TOPLEFT", menuFrame, "TOPLEFT", 6, y)
-        b:SetPoint("TOPRIGHT", menuFrame, "TOPRIGHT", -6, y)
+        b:SetPoint("TOPLEFT", M.menuFrame, "TOPLEFT", 6, y)
+        b:SetPoint("TOPRIGHT", M.menuFrame, "TOPRIGHT", -6, y)
         local hl = b:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetTexture(WHITE)
+        hl:SetTexture(C.WHITE)
         hl:SetVertexColor(0.66, 0.70, 0.58, 0.22)
         hl:SetAllPoints(b)
         local fs = b:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
         fs:SetPoint("LEFT", b, "LEFT", 6, 0)
         fs:SetText(text)
         b:SetScript("OnClick", function()
-            local name = menuName
+            local name = M.menuName
             HideMenu()
             if name then
                 onClick(name)
@@ -1710,8 +1713,8 @@ local function EnsureMenu()
         return b
     end
     Item("Nachricht senden", -32, Whisper)
-    menuInvite = Item("Gruppeneinladung", -54, Invite)
-    menuFrame:Hide()
+    M.menuInvite = Item("Gruppeneinladung", -54, Invite)
+    M.menuFrame:Hide()
 end
 
 local function ShowPlayerMenu(name, noInvite)
@@ -1719,16 +1722,16 @@ local function ShowPlayerMenu(name, noInvite)
         return
     end
     EnsureMenu()
-    menuName = name
-    menuTitle:SetText(ColoredName(name))
-    menuInvite:SetShown(not noInvite)
-    menuFrame:SetHeight(noInvite and 60 or 82)
+    M.menuName = name
+    M.menuTitle:SetText(ColoredName(name))
+    M.menuInvite:SetShown(not noInvite)
+    M.menuFrame:SetHeight(noInvite and 60 or 82)
     local x, y = GetCursorPosition()
     local scale = UIParent:GetEffectiveScale()
-    menuFrame:ClearAllPoints()
-    menuFrame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / scale - 6, y / scale + 6)
-    menuCatcher:Show()
-    menuFrame:Show()
+    M.menuFrame:ClearAllPoints()
+    M.menuFrame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / scale - 6, y / scale + 6)
+    M.menuCatcher:Show()
+    M.menuFrame:Show()
 end
 
 -- Zeile reagiert auf Rechtsklick (nur für fremde Spieler)
@@ -2006,10 +2009,10 @@ end
 local function StartBlockReason()
     local missing = {}
     if category == "custom" then
-        if Clean(W.titleBox:GetText() or "", TITLE_CHARS) == "" then
+        if Clean(W.titleBox:GetText() or "", C.TITLE_CHARS) == "" then
             missing[#missing + 1] = "Titel eingeben"
         end
-    elseif not (selected[category] and DEF[category][selected[category]]) then
+    elseif not (selected[category] and C.DEF[category][selected[category]]) then
         missing[#missing + 1] = (category == "raid" and "Schlachtzug" or "Dungeon") .. " links auswählen"
     end
     if IsAlone() and MyRoleString() == "" then
@@ -2019,14 +2022,14 @@ local function StartBlockReason()
 end
 
 local function RefreshControls()
-    for _, cat in ipairs(CATS) do
+    for _, cat in ipairs(C.CATS) do
         if cat.id == category then
             W.catButtons.main.label:SetText(cat.label)
             W.catButtons.main.label:SetTextColor(1, 0.82, 0) -- gleiche Farbe wie die aktive Auswahl im Menü
         end
     end
     for _, r in ipairs(ROLE_ORDER) do
-        local allowed = (CLASS_ROLES[PlayerClass()] or {})[r]
+        local allowed = (C.CLASS_ROLES[PlayerClass()] or {})[r]
         local on = allowed and MyRoles()[r]
         local b = W.roleButtons[r]
         -- Kein Rahmen: ausgewählt = farbig, nicht ausgewählt = farblos, nicht wählbar = farblos und abgedunkelt
@@ -2114,11 +2117,11 @@ local function RefreshControls()
     W.titleBox:SetShown(custom)
     W.titleBox.hint:SetShown(custom)
     if W.optFrame and W.bottomPanel then
-        local off = custom and TITLE_ROW_HEIGHT or 0
+        local off = custom and C.TITLE_ROW_HEIGHT or 0
         W.optFrame:ClearAllPoints()
         W.optFrame:SetPoint("TOPLEFT", W.bottomPanel, "TOPLEFT", 0, -off)
         W.optFrame:SetPoint("TOPRIGHT", W.bottomPanel, "TOPRIGHT", 0, -off)
-        W.bottomPanel:SetHeight(BOTTOM_BASE_HEIGHT + off)
+        W.bottomPanel:SetHeight(C.BOTTOM_BASE_HEIGHT + off)
     end
     W.titleBox.caption:SetShown(category == "custom")
     UpdateChatButtons()
@@ -2189,7 +2192,7 @@ local function OnStartClick()
     end
     local s = { cat = category }
     if category == "custom" then
-        local title = Clean(W.titleBox:GetText(), TITLE_CHARS)
+        local title = Clean(W.titleBox:GetText(), C.TITLE_CHARS)
         if title == "" then
             print("|cffa8b394Aeternum|r: Bitte zuerst einen Titel eingeben.")
             return
@@ -2197,14 +2200,14 @@ local function OnStartClick()
         s.title, s.act, s.min, s.max = title, "", 0, 0
     else
         local key = selected[category]
-        local d = key and DEF[category][key]
+        local d = key and C.DEF[category][key]
         if not d then
             print("|cffa8b394Aeternum|r: Bitte zuerst links einen Eintrag auswählen.")
             return
         end
         s.act, s.title, s.min, s.max = d.key, "", d.min, d.max
     end
-    s.note = Clean(W.noteBox:GetText(), NOTE_CHARS)
+    s.note = Clean(W.noteBox:GetText(), C.NOTE_CHARS)
     -- Startzeit (optional): Uhrzeit HH:MM, gilt heute bzw. morgen, falls sie schon vorbei ist
     local tText = W.startTime:GetText() or ""
     s.startAt = 0
@@ -2246,7 +2249,7 @@ local function Build(parent)
         if type(db.selected) == "table" then
             for _, cat in ipairs({ "dungeon", "raid" }) do
                 local key = db.selected[cat]
-                if type(key) == "string" and DEF[cat][key] then
+                if type(key) == "string" and C.DEF[cat][key] then
                     selected[cat] = key
                 end
             end
@@ -2275,10 +2278,10 @@ local function Build(parent)
     catMenu:SetFrameStrata("FULLSCREEN_DIALOG")
     catMenu:SetFrameLevel(catCatcher:GetFrameLevel() + 5)
     catMenu:EnableMouse(true)
-    catMenu:SetSize(180, 12 + #CATS * 28)
+    catMenu:SetSize(180, 12 + #C.CATS * 28)
     if type(catMenu.SetBackdrop) == "function" then
         catMenu:SetBackdrop({
-            bgFile = WHITE,
+            bgFile = C.WHITE,
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true, tileSize = 16, edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
@@ -2293,13 +2296,13 @@ local function Build(parent)
     end
     catCatcher:SetScript("OnClick", CloseCatMenu)
     catMenu.items = {}
-    for n, cat in ipairs(CATS) do
+    for n, cat in ipairs(C.CATS) do
         local b = CreateFrame("Button", nil, catMenu)
         b:SetHeight(26)
         b:SetPoint("TOPLEFT", catMenu, "TOPLEFT", 6, -6 - (n - 1) * 28)
         b:SetPoint("TOPRIGHT", catMenu, "TOPRIGHT", -6, -6 - (n - 1) * 28)
         local hl = b:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetTexture(WHITE)
+        hl:SetTexture(C.WHITE)
         hl:SetVertexColor(0.66, 0.70, 0.58, 0.22)
         hl:SetAllPoints(b)
         b.fs = b:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
@@ -2347,7 +2350,7 @@ local function Build(parent)
                 StopSearch()
             end
             for _, cat in ipairs({ "dungeon", "raid" }) do
-                local d = selected[cat] and DEF[cat][selected[cat]]
+                local d = selected[cat] and C.DEF[cat][selected[cat]]
                 if d and (lvl < d.min or lvl > d.max) then
                     selected[cat] = nil
                 end
@@ -2368,7 +2371,7 @@ local function Build(parent)
     actMenu:SetSize(210, 34)
     if type(actMenu.SetBackdrop) == "function" then
         actMenu:SetBackdrop({
-            bgFile = WHITE,
+            bgFile = C.WHITE,
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true, tileSize = 16, edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
@@ -2387,7 +2390,7 @@ local function Build(parent)
     item:SetPoint("TOPLEFT", actMenu, "TOPLEFT", 6, -6)
     item:SetPoint("TOPRIGHT", actMenu, "TOPRIGHT", -6, -6)
     local ihl = item:CreateTexture(nil, "HIGHLIGHT")
-    ihl:SetTexture(WHITE)
+    ihl:SetTexture(C.WHITE)
     ihl:SetVertexColor(0.66, 0.70, 0.58, 0.22)
     ihl:SetAllPoints(item)
     item.check = item:CreateTexture(nil, "OVERLAY")
@@ -2427,7 +2430,7 @@ local function Build(parent)
         btn.icon:SetAllPoints(btn)
         SetBigRoleTexture(btn.icon, r)
         local function Toggle()
-            if not (CLASS_ROLES[PlayerClass()] or {})[r] or not EnsureDB() then
+            if not (C.CLASS_ROLES[PlayerClass()] or {})[r] or not EnsureDB() then
                 return
             end
             local set = {}
@@ -2461,7 +2464,7 @@ local function Build(parent)
         btn:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine(ROLES[r], 1, 0.82, 0)
-            if (CLASS_ROLES[PlayerClass()] or {})[r] then
+            if (C.CLASS_ROLES[PlayerClass()] or {})[r] then
                 GameTooltip:AddLine("Klick: Rolle an-/abwählen (Mehrfachauswahl möglich)", 0.64, 0.67, 0.60, true)
             else
                 GameTooltip:AddLine("Für deine Klasse nicht verfügbar.", 0.80, 0.40, 0.40, true)
@@ -2484,7 +2487,7 @@ local function Build(parent)
     W.bottomPanel = bottom
     bottom:SetPoint("BOTTOMLEFT", body, "BOTTOMLEFT", 0, 0)
     bottom:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0)
-    bottom:SetHeight(BOTTOM_BASE_HEIGHT)
+    bottom:SetHeight(C.BOTTOM_BASE_HEIGHT)
 
     -- Links: Aktivitäten
     local left = MakePanel(body)
@@ -2515,7 +2518,7 @@ local function Build(parent)
     W.showAllLabel:SetTextColor(0.87, 0.89, 0.83)
 
     local actBarLine = left:CreateTexture(nil, "BORDER")
-    actBarLine:SetTexture(WHITE)
+    actBarLine:SetTexture(C.WHITE)
     actBarLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
     actBarLine:SetHeight(ns:PixelSize(actBarLine))
     actBarLine:SetPoint("TOPLEFT", left, "TOPLEFT", 6, -30)
@@ -2567,7 +2570,7 @@ local function Build(parent)
     optHead:SetTextColor(0.72, 0.77, 0.63)
     local optLine = bottom:CreateTexture(nil, "BORDER")
     ns:PixelSize(optLine)
-    optLine:SetTexture(WHITE)
+    optLine:SetTexture(C.WHITE)
     optLine:SetVertexColor(0.29, 0.33, 0.31, 0.80)
     optLine:SetHeight(1)
     optLine:SetPoint("LEFT", optHead, "RIGHT", 10, 0)
@@ -2575,7 +2578,7 @@ local function Build(parent)
 
     -- Zeile 1: Notiz
     RowLabel("Notiz", ROW1)
-    W.noteBox = MakeEdit(bottom, 290, false, NOTE_CHARS)
+    W.noteBox = MakeEdit(bottom, 290, false, C.NOTE_CHARS)
     W.noteBox:SetPoint("LEFT", opt, "TOPLEFT", VALUE_X + 6, ROW1)
 
     -- Zeile 2: Startzeit
@@ -2648,7 +2651,7 @@ local function Build(parent)
     end
 
     -- Titel (nur bei "Benutzerdefiniert", Pflichtangabe): eigene Zeile über dem Optionalen
-    W.titleBox = MakeEdit(bottom, 290, false, TITLE_CHARS)
+    W.titleBox = MakeEdit(bottom, 290, false, C.TITLE_CHARS)
     W.titleBox:SetPoint("LEFT", bottom, "TOPLEFT", VALUE_X + 6, -22)
     W.titleBox.caption = bottom:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     W.titleBox.caption:SetPoint("LEFT", bottom, "TOPLEFT", LABEL_X, -22)
@@ -2684,7 +2687,7 @@ local function Build(parent)
         { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
         local t = W.startBtn:CreateTexture(nil, "OVERLAY")
         ns:PixelSize(t)
-        t:SetTexture(WHITE)
+        t:SetTexture(C.WHITE)
         t:SetPoint(e[1], W.startBtn, e[1], 0, 0)
         t:SetPoint(e[2], W.startBtn, e[2], 0, 0)
         if e[3] then
@@ -2708,7 +2711,7 @@ local function Build(parent)
     W.chatBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Suche im Gildenchat posten", 1, 0.82, 0)
-        GameTooltip:AddLine(string.format("Cooldown: %d Sekunden", CHAT_COOLDOWN), 0.64, 0.67, 0.60)
+        GameTooltip:AddLine(string.format("Cooldown: %d Sekunden", C.CHAT_COOLDOWN), 0.64, 0.67, 0.60)
         if not (db and db.search) then
             GameTooltip:AddLine("Nur mit laufender Suche.", 0.80, 0.40, 0.40)
         end
@@ -2751,7 +2754,7 @@ local function OnShow()
         local t = Now()
         if t - lastQuery > 120 then
             lastQuery = t
-            Send(MSG .. "|Q")
+            Send(C.MSG .. "|Q")
         end
     end
     if W.actScroll and W.actChild then
@@ -2770,7 +2773,7 @@ local function OnShow()
 end
 
 ns:RegisterModule({
-    id = MODULE_ID,
+    id = C.MODULE_ID,
     title = "Gruppensuche",
     order = 15,
     icon = "Interface\\Icons\\INV_Misc_GroupLooking",
@@ -2790,7 +2793,7 @@ local function Cleanup()
     local now = Now()
     local changed = false
     for leader, g in pairs(groups) do
-        if leader ~= OwnName() and now - g.seen > STALE_AFTER then
+        if leader ~= OwnName() and now - g.seen > C.STALE_AFTER then
             groups[leader] = nil
             apps[leader] = nil
             if db and db.applied[leader] then
@@ -2800,14 +2803,14 @@ local function Cleanup()
         end
     end
     for name, p in pairs(players) do
-        if name ~= OwnName() and now - p.seen > STALE_AFTER then
+        if name ~= OwnName() and now - p.seen > C.STALE_AFTER then
             players[name] = nil
             changed = true
         end
     end
     for leader, list in pairs(apps) do
         for name, a in pairs(list) do
-            if name ~= OwnName() and now - a.seen > STALE_AFTER then
+            if name ~= OwnName() and now - a.seen > C.STALE_AFTER then
                 list[name] = nil
                 changed = true
             end
@@ -2834,7 +2837,7 @@ local function RestoreAfterLogin()
 end
 
 local function QueryAfterLogin()
-    Send(MSG .. "|Q")
+    Send(C.MSG .. "|Q")
     if db.search then
         SendGroup()
     end
@@ -2856,7 +2859,7 @@ local function OnTick()
     if tick % 30 == 0 then
         changed = Cleanup()
     end
-    if tick % HEARTBEAT == 0 then
+    if tick % C.HEARTBEAT == 0 then
         if db.search then
             SendGroup()
         end
@@ -2936,7 +2939,7 @@ function GF:Init()
             if not ns.initialized or not EnsureDB() then
                 return
             end
-            Send(MSG .. "|Q")
+            Send(C.MSG .. "|Q")
             if db.search then
                 SendGroup()
             end
