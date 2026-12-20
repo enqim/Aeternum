@@ -115,7 +115,7 @@ local function NextFont()
     fsUsed = fsUsed + 1
     local fs = fsPool[fsUsed]
     if not fs then
-        fs = infoChild:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        fs = infoChild:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
         fs:SetJustifyV("TOP")
         fs:SetSpacing(3)
         fsPool[fsUsed] = fs

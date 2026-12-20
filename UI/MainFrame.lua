@@ -238,7 +238,7 @@ function ns.UI:AttachSearchClearButton(editBox, onClear)
     hl:SetVertexColor(0.85, 0.30, 0.30, 0.40)
     hl:SetAllPoints(btn)
 
-    local label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     label:SetText("\195\151")
     label:SetTextColor(0.87, 0.89, 0.83)
@@ -305,7 +305,7 @@ function ns.UI:CreateResetFiltersButton(parent, onClick)
     hl:SetVertexColor(0.66, 0.70, 0.58, 0.22)
     hl:SetAllPoints(btn)
 
-    local label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    local label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     label:SetText("Filter leeren")
     label:SetTextColor(0.87, 0.89, 0.83)
@@ -368,7 +368,7 @@ function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onCh
     hl:SetVertexColor(1, 1, 1, 0.08)
     hl:SetAllPoints(dd)
 
-    local label = dd:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local label = dd:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     local ddIcon = dd:CreateTexture(nil, "ARTWORK")
     ddIcon:SetSize(16, 16)
     ddIcon:SetPoint("LEFT", dd, "LEFT", 6, 0)
@@ -507,15 +507,15 @@ function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onCh
                     item.icon:SetSize(16, 16)
                     item.icon:SetPoint("LEFT", item, "LEFT", 6, 0)
                     item.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-                    item.text = item:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+                    item.text = item:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
                     -- Trennlinie unter dem Eintrag "Alle ..."
                     item.sep = item:CreateTexture(nil, "OVERLAY")
                     item.sep:SetTexture(WHITE)
                     item.sep:SetVertexColor(0.49, 0.54, 0.47, 0.9)
-                    item.sep:SetHeight(1)
+                    item.sep:SetHeight(ns:PixelSize(item.sep)) -- ganze Bildschirmpixel, sonst verschwindet die Linie bei manchen UI-Skalierungen
                     item.sep:SetPoint("BOTTOMLEFT", item, "BOTTOMLEFT", 4, 0)
                     item.sep:SetPoint("BOTTOMRIGHT", item, "BOTTOMRIGHT", -4, 0)
-                    item.right = item:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+                    item.right = item:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
                     item.right:SetPoint("RIGHT", item, "RIGHT", -8, 0)
                     item.right:SetJustifyH("RIGHT")
                     item:SetScript("OnClick", function(self)
@@ -637,7 +637,7 @@ function ns.UI.CreateButton(parent, text, width, height)
     hl:SetTexture(WHITE_TEX)
     hl:SetVertexColor(1, 1, 1, 0.10)
     hl:SetAllPoints(btn)
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     btn.label:SetPoint("CENTER")
     btn.label:SetText(text or "")
     function btn:SetLook(kind)
@@ -706,7 +706,7 @@ function ns.UI:ShowContextMenu(entries)
             hl:SetTexture(WHITE_TEX)
             hl:SetVertexColor(0.66, 0.70, 0.58, 0.18)
             hl:SetAllPoints(item)
-            item.text = item:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+            item.text = item:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
             item.text:SetPoint("LEFT", item, "LEFT", 10, 0)
             item:SetScript("OnClick", function(self)
                 contextMenu:Hide()
@@ -769,6 +769,7 @@ function ns.UI:ShowInputDialog(opts)
             f:SetBackdropColor(0.09, 0.11, 0.10, 0.98)
             f:SetBackdropBorderColor(0.49, 0.54, 0.47, 1)
         end
+        -- Kopf wie im Hauptfenster
         local head = CreateFrame("Frame", nil, f)
         head:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -8)
         head:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
@@ -787,34 +788,32 @@ function ns.UI:ShowInputDialog(opts)
         head.logo:SetSize(24, 24)
         head.logo:SetPoint("LEFT", head, "LEFT", 8, 0)
         head.logo:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Logo.tga")
-        head.name = head:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+        head.name = head:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
         head.name:SetPoint("LEFT", head.logo, "RIGHT", 8, 0)
         head.name:SetText("Aeternum")
-        local fontPath = head.name:GetFont()
-        if fontPath then
-            head.name:SetFont(fontPath, 16, "OUTLINE")
-        end
+        ns:SetScaledFont(head.name, 16, "OUTLINE")
         head.name:SetTextColor(0.93, 0.94, 0.89)
-        head.guild = head:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        head.guild = head:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         head.guild:SetPoint("BOTTOMLEFT", head.name, "BOTTOMRIGHT", 5, 1)
         head.guild:SetText("– " .. (ns.GUILD_NAME or ""))
         head.guild:SetTextColor(0.66, 0.70, 0.58)
+        -- Kopf als Griff zum Verschieben
         head:EnableMouse(true)
         head:RegisterForDrag("LeftButton")
         head:SetScript("OnDragStart", function() f:StartMoving() end)
         head:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
 
-        f.title = f:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+        f.title = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
         f.title:SetPoint("TOP", f, "TOP", 0, -52)
         ns.UI:SetActiveColor(f.title)
-        f.text = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        f.text = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         f.text:SetPoint("TOP", f.title, "BOTTOM", 0, -6)
         f.text:SetTextColor(0.75, 0.78, 0.70)
         f.box = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
         f.box:SetAutoFocus(false)
         f.box:SetSize(270, 22)
         f.box:SetPoint("TOP", f.text, "BOTTOM", 4, -14)
-        f.err = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        f.err = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
         f.err:SetPoint("TOP", f.box, "BOTTOM", -4, -6)
         f.err:SetTextColor(0.90, 0.45, 0.40)
         local function Submit()
@@ -860,6 +859,7 @@ function ns.UI:ShowInputDialog(opts)
     f.err:SetText("")
     f.onAccept = opts.onAccept
     if opts.noBox then
+        -- reine Ja/Nein-Abfrage ohne Eingabefeld
         f.box:Hide()
         local th, xh = tonumber(f.title:GetStringHeight()), tonumber(f.text:GetStringHeight())
         f:SetHeight(math.ceil(52 + (th and th > 0 and th or 18) + 8 + (xh and xh > 0 and xh or 28) + 22 + 28 + 16))
@@ -911,7 +911,7 @@ function ns.UI:CreateSideMenu(parent, items, width, onSelect)
         b.frame:SetTexture("Interface\\AddOns\\Aeternum\\Media\\icon_frame.tga")
         b.frame:SetSize(40, 40)
         b.frame:SetPoint("CENTER", b.icon, "CENTER", 0, 0)
-        b.label = b:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        b.label = b:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         b.label:SetPoint("LEFT", b.icon, "RIGHT", 14, 0)
         b.label:SetText(item.text)
         b.id = item.id
@@ -1080,7 +1080,7 @@ local function StyleTabButton(btn, isActive)
     btn.rightBorder:SetVertexColor(0, 0, 0, 0)
     btn.bottomBorder:SetVertexColor(0, 0, 0, 0)
     btn.leftBorder:SetWidth(Snap(btn, 3))
-    -- Emblem (Mitglieder): aktiv heller als inaktiv
+    -- Emblem (Mitglieder) wie im Terminplaner: aktiv heller als inaktiv
     if btn.embGlow then
         btn.embGlow:SetAlpha(isActive and 0.3 or 0.22)
         btn.emb:SetAlpha(isActive and 1 or 0.75)
@@ -1141,7 +1141,7 @@ local function CreateTabButton(parent, mod)
     btn.icon:SetPoint("LEFT", btn, "LEFT", 12, 0)
     btn.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     if mod.id == "members" then
-        -- Gildenemblem (transparent) auf dunklem Logo-Hintergrund
+        -- Gildenemblem (transparent) auf dunklem Logo-Hintergrund, wie im Terminplaner
         btn.icon:SetTexture("Interface\\Buttons\\WHITE8x8")
         btn.icon:SetVertexColor(0.19, 0.22, 0.21, 1)
         btn.icon:SetTexCoord(0, 1, 0, 1)
@@ -1164,7 +1164,7 @@ local function CreateTabButton(parent, mod)
     btn.iconFrame:SetSize(TAB_ICON_SIZE * 40 / 34, TAB_ICON_SIZE * 40 / 34)
     btn.iconFrame:SetPoint("CENTER", btn.icon, "CENTER", 0, 0)
 
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 10, 0)
     btn.label:SetPoint("RIGHT", btn, "RIGHT", -6, 0)
     btn.label:SetJustifyH("LEFT")
@@ -1228,6 +1228,7 @@ function ns.UI:RefreshTabVisibility()
         end
         sig[#sig + 1] = Shown(btn) and 1 or 0
     end
+    -- nichts geändert (Sichtbarkeit, Zahlen, Größe der Leiste): Anordnung nicht neu setzen
     local key = table.concat(sig, ",")
     if key == tabLayout.sig and activeTabId == tabLayout.activeSeen then
         return
@@ -1397,36 +1398,30 @@ function ns.UI:InitMainFrame()
     titleIcon:SetPoint("LEFT", header, "LEFT", 8, 0)
     titleIcon:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Logo.tga")
 
-    local titleText = header:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    local titleText = header:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     titleText:SetPoint("LEFT", titleIcon, "RIGHT", 8, 0)
     titleText:SetText("Aeternum")
     do
         -- fett (Outline) und einen Tick größer als vorher
-        local fontPath = titleText:GetFont()
-        if fontPath then
-            titleText:SetFont(fontPath, 18, "OUTLINE")
-        end
+        ns:SetScaledFont(titleText, 18, "OUTLINE")
     end
     titleText:SetTextColor(0.93, 0.94, 0.89)
 
-    local guildText = header:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local guildText = header:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     guildText:SetPoint("BOTTOMLEFT", titleText, "BOTTOMRIGHT", 5, 1)
     guildText:SetText("– " .. ns.GUILD_NAME)
     do
-        local fontPath = guildText:GetFont()
-        if fontPath then
-            guildText:SetFont(fontPath, 14, "")
-        end
+        ns:SetScaledFont(guildText, 14, "")
     end
     guildText:SetTextColor(0.66, 0.70, 0.58)
 
-    local versionText = header:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    local versionText = header:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     versionText:SetPoint("BOTTOMLEFT", guildText, "BOTTOMRIGHT", 6, 0)
     versionText:SetTextColor(0.55, 0.59, 0.50)
     local ver = ns:GetVersion()
     versionText:SetText(ver ~= "" and ver or "dev")
 
-    statsText = header:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    statsText = header:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     statsText:SetPoint("RIGHT", header, "RIGHT", -38, 0)
     statsText:SetJustifyH("RIGHT")
     statsText:SetTextColor(0.87, 0.89, 0.83)
@@ -1497,14 +1492,14 @@ function ns.UI:InitMainFrame()
 
     CreateDivider(mainFrame, "BOTTOMLEFT", 16, 34, "BOTTOMRIGHT", -16, 34)
 
-    local footerStatus = mainFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local footerStatus = mainFrame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     footerStatus:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 20, 12)
     footerStatus:SetTextColor(0.75, 0.78, 0.70)
     footerStatus:SetText("Datenstand: " .. ns:GetDataUpdatedAtDisplay())
 
     local schemaVersion = ns:GetDataSchemaVersion()
     if type(schemaVersion) == "number" and schemaVersion > ns.SUPPORTED_SCHEMA_VERSION then
-        local updateWarn = mainFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        local updateWarn = mainFrame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         updateWarn:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", -32, 12)
         updateWarn:SetTextColor(1, 0.25, 0.25)
         updateWarn:SetText("Addon-Update erforderlich")
@@ -1570,7 +1565,7 @@ local searchMeasureFS
 function ns.UI:GetSearchBoxWidth(parent)
     if not searchMeasureFS then
         local owner = mainFrame or parent or UIParent
-        searchMeasureFS = owner:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+        searchMeasureFS = owner:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
         searchMeasureFS:Hide()
     end
     local widest = 0

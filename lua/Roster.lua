@@ -377,7 +377,7 @@ function ns:SetOwnRole(role)
         AeternumDB.ownRole = {}
     end
     AeternumDB.ownRole[own] = (role == "T" or role == "H" or role == "D") and role or nil
-    -- Gruppensuche übernimmt die neue Standardrolle
+    -- andere Ansichten (Gruppensuche, Planer) übernehmen die neue Standardrolle
     if self.GroupFinder and type(self.GroupFinder.ResetOwnRoles) == "function" then
         self.GroupFinder:ResetOwnRoles()
     end

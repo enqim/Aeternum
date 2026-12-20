@@ -9,6 +9,9 @@ local rootFrame
 local classDropdown
 local profilePanel
 local discordBox
+local lastMappedDiscord
+-- Felder des Profilbereichs gebündelt (Lua erlaubt pro Funktion höchstens 60 Upvalues)
+local P = { maxLines = 4, gapLeft = 0, gapRight = 0, areaLeft = 0, areaRight = 0, twinkNames = {} }
 local discordLabel
 local discordValueText
 local discordHintText
@@ -136,7 +139,7 @@ local function CreateActionButton(parent, width, height, text, isGold)
     highlight:SetVertexColor(1, 1, 1, 0.08)
     highlight:SetAllPoints(btn)
 
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     btn.label:SetText(text)
     btn.isGold = isGold and true or false
@@ -170,6 +173,75 @@ local function ShowFeedback(msg)
     end)
 end
 
+-- Klasse, Level und Gildenzugehörigkeit eines Charakters (inGuild = nil, solange die Gildenliste nicht geladen ist)
+function ns:GetCharInfo(name)
+    local roster = ns:GetRoster()
+    local resolved = name
+    local inGuild = nil
+    if roster.loaded then
+        resolved = (type(ns.ResolveGuildMemberName) == "function" and ns:ResolveGuildMemberName(name)) or name
+        inGuild = roster.set[resolved] == true
+    end
+    return {
+        class = roster.class and roster.class[resolved],
+        level = roster.level and roster.level[resolved],
+        inGuild = inGuild,
+    }
+end
+
+-- Name in Klassenfarbe, "*" bei Charakteren außerhalb der Gilde, dahinter das Level (wenn bekannt)
+local function CharText(name)
+    local info = ns:GetCharInfo(name)
+    local r, g, b = ns:GetClassColor(info.class, nil, 0.75, 0.77, 0.72)
+    local text = string.format("|cff%02x%02x%02x%s%s|r", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5), EscapeWoWText(name), info.inGuild == false and "*" or "")
+    if info.level then
+        text = text .. string.format(" |cffa6ad94(%d)|r", info.level)
+    end
+    return text
+end
+
+-- "Meine Rolle": Symbol und Name waagerecht und senkrecht mittig im Bereich rechts vom Trenner
+function P.PlaceOwnRole()
+    if not P.roleIcon or not profilePanel or P.areaRight <= P.areaLeft then
+        return
+    end
+    local centerX = (P.areaLeft + P.areaRight) / 2
+    local panelH = profilePanel:GetHeight() or 112
+    local centerY = 30 + (panelH - 30) / 2
+    local nameW = P.roleValue:GetStringWidth() or 0
+    local iconShown = P.roleIcon:IsShown()
+    local blockW = nameW + (iconShown and (36 + 8) or 0)
+    local x = math.floor(centerX - blockW / 2)
+    P.roleValue:ClearAllPoints()
+    P.roleIcon:ClearAllPoints()
+    if iconShown then
+        P.roleIcon:SetPoint("LEFT", profilePanel, "TOPLEFT", x, -centerY)
+        P.roleValue:SetPoint("LEFT", P.roleIcon, "RIGHT", 8, 0)
+    else
+        P.roleValue:SetPoint("LEFT", profilePanel, "TOPLEFT", x, -centerY)
+    end
+end
+
+-- Berufe-Block waagerecht mittig zwischen "Rolle:" und "Discord:"
+function P.PlaceProfBlock()
+    if not P.profLabel or not P.profLines or not profilePanel then
+        return
+    end
+    local bw = P.profLabel:GetStringWidth() or 0
+    for _, line in ipairs(P.profLines) do
+        local lw = line:GetStringWidth() or 0
+        if lw > bw then
+            bw = lw
+        end
+    end
+    local x = math.floor((P.gapLeft + P.gapRight - bw) / 2)
+    if x < P.gapLeft + 6 then
+        x = P.gapLeft + 6
+    end
+    P.profLabel:ClearAllPoints()
+    P.profLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", x, -38)
+end
+
 local function RefreshOwnProfileUI(forceDiscord)
     if not ns.Sync or type(ns.Sync.GetOwnProfile) ~= "function" then
         return
@@ -191,6 +263,19 @@ local function RefreshOwnProfileUI(forceDiscord)
     for _, twinkName in ipairs(twinks) do
         if twinkName ~= mainName then
             table.insert(otherTwinks, twinkName)
+        end
+    end
+    -- wirksame Liste: eigene Liste, solange nicht selbst geändert ergänzt um die Gildennotizen
+    if type(ns.GetOwnCharacters) == "function" then
+        local effList, effMain = ns:GetOwnCharacters()
+        if effMain and #effList > 0 then
+            mainName = effMain
+            otherTwinks = {}
+            for _, twinkName in ipairs(effList) do
+                if twinkName ~= effMain then
+                    table.insert(otherTwinks, twinkName)
+                end
+            end
         end
     end
 
@@ -251,12 +336,87 @@ local function RefreshOwnProfileUI(forceDiscord)
     hasMappedDiscord = mappedDiscord ~= nil
 
     if mainLabel then
-        mainLabel:SetText("Main: |cffffd84d" .. mainName .. "|r")
+        mainLabel:SetText("Main: " .. CharText(mainName))
     end
 
     if twinksLabel then
-        local twinksJoined = (#otherTwinks > 0) and table.concat(otherTwinks, ", ") or "-"
-        twinksLabel:SetText("Twinks: |cffd8dde6" .. twinksJoined .. "|r")
+        local parts = {}
+        for _, twinkName in ipairs(otherTwinks) do
+            parts[#parts + 1] = CharText(twinkName)
+        end
+        P.twinkNames = parts
+        -- bis 2 Twinks mit Namen; ab 3 die ersten 2 und die Gesamtzahl (alle im Tooltip)
+        if #parts > 2 then
+            twinksLabel:SetText(string.format("Twinks (%d): %s, %s ...", #parts, parts[1], parts[2]))
+        else
+            twinksLabel:SetText("Twinks: " .. ((#parts > 0) and table.concat(parts, ", ") or "-"))
+        end
+        twinksLabel:SetHeight(math.max(14, math.ceil(twinksLabel:GetStringHeight() or 14)))
+        if P.titleFS then
+            P.titleFS:SetText("Mein Profil")
+        end
+    end
+
+    -- Berufe des Mains (aus den Handwerker-Daten der Gilde), mit Anzahl der bekannten Rezepte
+    if P.profLines then
+        local lines = {}
+        local entries = ns.Professions and type(ns.Professions.GetEntries) == "function" and ns.Professions:GetEntries() or nil
+        if type(entries) == "table" then
+            local resolvedMain = (type(ns.ResolveGuildMemberName) == "function" and ns:ResolveGuildMemberName(mainName)) or mainName
+            for key, list in pairs(entries) do
+                for _, e in ipairs(list) do
+                    if e.name == resolvedMain or e.name == mainName then
+                        local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[key] or nil
+                        local label = (meta and meta.label) or key
+                        local count = 0
+                        if ns.RecipeBook and type(ns.RecipeBook.CountKnownIn) == "function" then
+                            count = ns.RecipeBook:CountKnownIn(e.name, key) or 0
+                        end
+                        local hasList = type(ns.Recipes) == "table" and type(ns.Recipes[key]) == "table"
+                        lines[#lines + 1] = { label = label, count = count, hasList = hasList }
+                        break
+                    end
+                end
+            end
+        end
+        table.sort(lines, function(x, y)
+            return ns:LowerUTF8(x.label) < ns:LowerUTF8(y.label)
+        end)
+        local texts = {}
+        for _, l in ipairs(lines) do
+            -- Anzahl der Rezepte (0, wenn keine eingetragen sind); Berufe ohne Rezeptliste im Addon ohne Zahl
+            texts[#texts + 1] = l.hasList and string.format("%s (%d)", l.label, l.count) or l.label
+        end
+        if #texts == 0 then
+            texts[1] = "-"
+        end
+        for i = 1, P.maxLines do
+            local line = P.profLines[i]
+            local text = texts[i]
+            if i == P.maxLines and #texts > P.maxLines then
+                text = string.format("+%d weitere", #texts - P.maxLines + 1)
+            end
+            line:SetText(text or "")
+        end
+        P.PlaceProfBlock()
+    end
+
+    if P.roleValue then
+        local roleKey = type(ns.GetOwnRole) == "function" and ns:GetOwnRole() or nil
+        local grid = ({ T = { 1, 2 }, H = { 2, 1 }, D = { 2, 2 } })[roleKey or ""]
+        local names = { T = "Tank", H = "Heiler", D = "Schaden" }
+        if grid then
+            -- große Blizzard-Rollensymbole (67 px je Feld), damit das 34-px-Icon scharf bleibt
+            local cell = 67 / 256
+            P.roleIcon:SetTexture("Interface\\LFGFrame\\UI-LFG-ICON-ROLES")
+            P.roleIcon:SetTexCoord((grid[1] - 1) * cell, grid[1] * cell, (grid[2] - 1) * cell, grid[2] * cell)
+            P.roleIcon:Show()
+            P.roleValue:SetText(names[roleKey])
+        else
+            P.roleIcon:Hide()
+            P.roleValue:SetText("-")
+        end
+        P.PlaceOwnRole()
     end
 
     if rankLabel then
@@ -268,37 +428,19 @@ local function RefreshOwnProfileUI(forceDiscord)
         rankLabel:SetText("Gildenrang: |cffdfe2d4" .. currentRank .. "|r")
     end
 
-    if hasMappedDiscord then
-        isEditingDiscord = false
-        if discordBox then
-            discordBox:ClearFocus()
-            discordBox:Hide()
-        end
-        if discordValueText then
-            discordValueText:SetText(EscapeWoWText(mappedDiscord))
-            discordValueText:Show()
-        end
-        if discordHintText then
-            discordHintText:SetText("Aus zentralem Mapping")
-        end
-    else
-        if discordValueText then
-            discordValueText:Hide()
-        end
-        if discordBox then
-            if forceDiscord or (not isEditingDiscord and ownUpdatedAt ~= lastSyncedOwnUpdatedAt) then
-                local discordValue = (type(own) == "table" and type(own.discord) == "string") and own.discord or ""
-                discordBox:SetText(discordValue)
-                lastSyncedOwnUpdatedAt = ownUpdatedAt
-            end
-            discordBox:Show()
-        end
-        if discordHintText then
-            discordHintText:SetText("Manuell (wird an Gilde gesendet)")
-        end
+    lastMappedDiscord = mappedDiscord
+    local ownDiscord = (type(own) == "table" and type(own.discord) == "string") and own.discord or ""
+    lastSyncedOwnUpdatedAt = ownUpdatedAt
+    -- Discord wird nur angezeigt; bearbeitet wird es unter Einstellungen > Profil
+    if discordValueText then
+        local shownDiscord = mappedDiscord or ownDiscord
+        discordValueText:SetText(shownDiscord ~= "" and EscapeWoWText(shownDiscord) or "-")
+        discordValueText:Show()
+    end
+    if discordHintText then
+        discordHintText:SetText("Profil anpassen unter Einstellungen > Profil")
     end
 
-    local canSaveDiscord = not hasMappedDiscord
     local canPromote = (currentPlayer ~= "" and mainName ~= currentPlayer)
     local hasTwinks = (#otherTwinks > 0)
 
@@ -316,9 +458,6 @@ local function RefreshOwnProfileUI(forceDiscord)
             btn:Hide()
         end
     end
-    PlaceRightButton(saveBtn, canSaveDiscord)
-    PlaceRightButton(setMainBtn, canPromote)
-    PlaceRightButton(resetTwinksBtn, hasTwinks)
 end
 
 local function ComputeLayout(availWidth)
@@ -494,6 +633,7 @@ local function ApplyRowLayout(row, layout)
 
     row.roleText:ClearAllPoints()
     row.roleText:SetPoint("LEFT", row, "LEFT", layout.roleX, 0)
+    row.roleIconX = layout.roleX
     row.roleText:SetWidth(layout.roleW)
 
     row.discordText:ClearAllPoints()
@@ -571,7 +711,7 @@ local function GetOrCreateRow(index)
     row.onlineDot:SetPoint("LEFT", row, "LEFT", 6, 0)
 
     local function ColText(justify)
-        local fs = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        local fs = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         fs:SetJustifyH(justify or "LEFT")
         fs:SetWordWrap(false)
         return fs
@@ -675,6 +815,14 @@ local function GetOrCreateRow(index)
     row.levelText = ColText("LEFT")
     row.rankText = ColText("LEFT")
     row.roleText = ColText("LEFT")
+    row.roleIcons = {}
+    for i = 1, 3 do
+        local t = row:CreateTexture(nil, "ARTWORK")
+        t:SetSize(18, 18)
+        t:SetTexture("Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES")
+        t:Hide()
+        row.roleIcons[i] = t
+    end
     row.discordText = ColText("LEFT")
     row.countText = ColText("LEFT")
     row.twinkLevelText = ColText("LEFT")
@@ -925,8 +1073,10 @@ local function BuildBaseItems()
     end
     table.sort(twinkNames)
 
+    local removedByOwner = (type(AeternumDB) == "table" and type(AeternumDB.ownTwinks) == "table"
+        and type(AeternumDB.ownTwinks.removed) == "table") and AeternumDB.ownTwinks.removed or {}
     for _, twinkName in ipairs(twinkNames) do
-        if not FindProfileFor(twinkName) then
+        if not FindProfileFor(twinkName) and not removedByOwner[twinkName] then
             local mainName = assignments[twinkName]
             local profileId, entry = FindProfileFor(mainName)
             if not entry then
@@ -1151,14 +1301,43 @@ local function UpdateMembersHeaderStat()
 end
 
 local ROLE_NONE = "__NONE__"
+local ROLE_ICON = "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES"
 local ROLE_OPTIONS = {
-    { key = "Tank", label = "Tank" },
-    { key = "Heiler", label = "Heiler" },
-    { key = "DD", label = "DD" },
+    { key = "Tank", label = "Tank", icon = ROLE_ICON, coords = { 0 / 64, 19 / 64, 22 / 64, 41 / 64 } },
+    { key = "Heiler", label = "Heiler", icon = ROLE_ICON, coords = { 20 / 64, 39 / 64, 1 / 64, 20 / 64 } },
+    { key = "DD", label = "DD", icon = ROLE_ICON, coords = { 20 / 64, 39 / 64, 22 / 64, 41 / 64 } },
     { key = ROLE_NONE, label = "Keine Angabe" },
 }
 
 -- Enthält der Rollenwert (z. B. "Tank/DD" oder "Heiler / DD") die gesuchte Rolle?
+local ROLE_ICON_BOX = {
+    Tank = { 0, 19, 22, 41 },
+    Heiler = { 20, 39, 1, 20 },
+    DD = { 20, 39, 22, 41 },
+}
+
+-- Rollen als Symbole nebeneinander; Rückgabe: Anzahl der gezeigten Symbole
+local function SetRowRoleIcons(row, roleText)
+    local n = 0
+    if type(roleText) == "string" then
+        for part in roleText:gmatch("[^/,;|+&]+") do
+            local box = ROLE_ICON_BOX[part:match("^%s*(.-)%s*$")]
+            if box and n < 3 then
+                n = n + 1
+                local t = row.roleIcons[n]
+                t:SetTexCoord(box[1] / 64, box[2] / 64, box[3] / 64, box[4] / 64)
+                t:ClearAllPoints()
+                t:SetPoint("LEFT", row, "LEFT", (row.roleIconX or 0) + (n - 1) * 20, 0)
+                t:Show()
+            end
+        end
+    end
+    for i = n + 1, 3 do
+        row.roleIcons[i]:Hide()
+    end
+    return n
+end
+
 local function RoleHas(roleText, wanted)
     if type(roleText) ~= "string" or roleText == "" then
         return false
@@ -1403,13 +1582,13 @@ local function GetRaidCard(index)
     card.icon:SetPoint("TOPLEFT", card, "TOPLEFT", 6, -5)
     card.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
-    card.name = card:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    card.name = card:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     card.name:SetPoint("TOPLEFT", card, "TOPLEFT", 36, -5)
     card.name:SetJustifyH("LEFT")
     card.name:SetWordWrap(false)
     card.name:SetTextColor(0.90, 0.84, 0.60)
 
-    card.count = card:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    card.count = card:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     card.count:SetPoint("TOPRIGHT", card, "TOPRIGHT", -6, -5)
     card.count:SetJustifyH("RIGHT")
     card.count:SetWordWrap(false)
@@ -1650,6 +1829,7 @@ RefreshList = function(resetScroll)
                 row.rankText:SetAlpha(1)
             end
             row.roleText:SetText("")
+            SetRowRoleIcons(row, nil)
             row.discordText:SetText("")
             row.countText:SetText("")
             SetTwinkCells(row, d.twink)
@@ -1721,10 +1901,14 @@ RefreshList = function(resetScroll)
                 row.rankText:SetTextColor(0.55, 0.59, 0.50)
             end
 
-            if item.role ~= "" then
+            if item.role ~= "" and SetRowRoleIcons(row, item.role) > 0 then
+                row.roleText:SetText("")
+            elseif item.role ~= "" then
+                SetRowRoleIcons(row, nil)
                 row.roleText:SetText(item.role)
                 row.roleText:SetTextColor(0.87, 0.89, 0.83)
             else
+                SetRowRoleIcons(row, nil)
                 row.roleText:SetText("-")
                 row.roleText:SetTextColor(0.55, 0.59, 0.50)
             end
@@ -1796,16 +1980,77 @@ RefreshList = function(resetScroll)
     end
 end
 
-local function SaveDiscordChanges()
+-- Für Einstellungen > Profil: aktueller Discord-Stand des eigenen Profils
+-- Rückgabe: Text, ob er aus dem zentralen Mapping stammt (dann nicht änderbar)
+function ns:GetOwnDiscordInfo()
+    RefreshOwnProfileUI()
+    local own = ns.Sync and type(ns.Sync.GetOwnProfile) == "function" and ns.Sync:GetOwnProfile() or nil
+    local value = (type(own) == "table" and type(own.discord) == "string") and own.discord or ""
+    if hasMappedDiscord and lastMappedDiscord then
+        return lastMappedDiscord, true
+    end
+    return value, false
+end
+
+function ns:SaveOwnDiscord(value)
     if hasMappedDiscord or not ns.Sync or type(ns.Sync.UpdateOwnProfile) ~= "function" then
-        return
+        return false
     end
     local own = ns.Sync:GetOwnProfile()
-    local discordVal = discordBox and discordBox:GetText() or ""
-    ns.Sync:UpdateOwnProfile(discordVal, own and own.main, own and own.twinks)
+    ns.Sync:UpdateOwnProfile(tostring(value or ""), own and own.main, own and own.twinks)
     lastSyncedOwnUpdatedAt = nil
     RefreshOwnProfileUI(true)
-    ShowFeedback("Gespeichert & gesendet")
+    return true
+end
+
+-- Zuordnung Twink -> Main aus den Gildennotizen für die eigene Liste: die bestehende Auswertung, ergänzt um Notizen
+-- "Twink <Name>" / "Twink von <Name>", deren Name sich eindeutig einem Gildenmitglied zuordnen lässt
+-- (genauer Name, Schreibweise oder eindeutiger Vorname)
+local function NoteMap()
+    local map = {}
+    if type(ns.GetNoteTwinkAssignments) == "function" then
+        for twinkName, mainName in pairs(ns:GetNoteTwinkAssignments()) do
+            map[twinkName] = mainName
+        end
+    end
+    local roster = ns:GetRoster()
+    if roster.loaded and type(roster.note) == "table" and type(ns.ResolveGuildMemberName) == "function" then
+        for name, rawNote in pairs(roster.note) do
+            if not map[name] and type(rawNote) == "string" then
+                local note = rawNote:gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+                local lower = ns:LowerUTF8(note)
+                local candidate
+                if lower:sub(1, 10) == "twink von " then
+                    candidate = note:sub(11)
+                elseif lower:sub(1, 6) == "twink " then
+                    candidate = note:sub(7)
+                end
+                if candidate then
+                    candidate = candidate:gsub("%s*[%-%/|,%(%[].*$", ""):match("^%s*(.-)%s*$") or ""
+                    local target = candidate ~= "" and ns:ResolveGuildMemberName(candidate) or nil
+                    if target and target ~= name then
+                        map[name] = target
+                    end
+                end
+            end
+        end
+    end
+    return map
+end
+
+-- Eigene Twink-Liste: Gildennotiz ist nur die Vorgabe zum erstmaligen Einlesen. Sobald der Spieler selbst etwas
+-- ändert (Main, hinzufügen, entfernen), gilt nur noch seine Liste.
+local function OwnEdit()
+    if type(AeternumDB) ~= "table" then
+        return { removed = {} }
+    end
+    if type(AeternumDB.ownTwinks) ~= "table" then
+        AeternumDB.ownTwinks = { custom = false, removed = {} }
+    end
+    if type(AeternumDB.ownTwinks.removed) ~= "table" then
+        AeternumDB.ownTwinks.removed = {}
+    end
+    return AeternumDB.ownTwinks
 end
 
 local function PerformResetTwinks()
@@ -1816,17 +2061,253 @@ local function PerformResetTwinks()
     if currentPlayer == "" then
         return
     end
-    local discordVal = (not hasMappedDiscord and discordBox) and (discordBox:GetText() or "")
-        or (type(own) == "table" and own.discord or "")
-    ns.Sync:UpdateOwnProfile(discordVal, currentPlayer, { currentPlayer })
+    -- Neu einlesen ausschließlich aus den Gildennotizen: Main laut Notiz (sonst der aktuelle Charakter) und seine Twinks
+    local assignments = NoteMap()
+    -- Gildennotizen arbeiten mit Namen ohne Realm
+    local currentShort = ns:StripRealm(currentPlayer)
+    -- Main laut Notiz bestimmen: Notiz des aktuellen Charakters, sonst die Notizen der bisher bekannten eigenen Charaktere
+    local mainShort = assignments[currentShort]
+    if not mainShort then
+        local known, knownList = {}, {}
+        local function AddKnown(name)
+            local short = type(name) == "string" and ns:StripRealm(name) or ""
+            if short ~= "" and not known[short] then
+                known[short] = true
+                knownList[#knownList + 1] = short
+            end
+        end
+        if type(own) == "table" then
+            AddKnown(own.main)
+            for _, n in ipairs(own.twinks or {}) do
+                AddKnown(n)
+            end
+        end
+        AddKnown(currentPlayer)
+        local pointed, pointedCount = nil, 0
+        for _, short in ipairs(knownList) do
+            local m = assignments[short]
+            if m and m ~= pointed then
+                pointed = m
+                pointedCount = pointedCount + 1
+            end
+        end
+        if pointedCount == 1 then
+            mainShort = pointed
+        else
+            for _, short in ipairs(knownList) do
+                for _, noteMain in pairs(assignments) do
+                    if noteMain == short then
+                        mainShort = short
+                        break
+                    end
+                end
+                if mainShort then
+                    break
+                end
+            end
+        end
+    end
+    mainShort = mainShort or currentShort
+    local mainName = (mainShort == currentShort) and currentPlayer or mainShort
+    local list = { mainName }
+    local seen = { [mainName] = true, [mainShort] = true }
+    if not seen[currentPlayer] and not seen[currentShort] then
+        seen[currentPlayer] = true
+        list[#list + 1] = currentPlayer
+    end
+    local fromNote = {}
+    for twinkName, noteMain in pairs(assignments) do
+        if noteMain == mainShort and not seen[twinkName] then
+            fromNote[#fromNote + 1] = twinkName
+        end
+    end
+    table.sort(fromNote)
+    for _, name in ipairs(fromNote) do
+        seen[name] = true
+        list[#list + 1] = name
+    end
+    local edit = OwnEdit()
+    edit.custom = false
+    edit.removed = {}
+    local discordVal = type(own) == "table" and own.discord or ""
+    ns.Sync:UpdateOwnProfile(discordVal, mainName, list)
     lastSyncedOwnUpdatedAt = nil
     RefreshOwnProfileUI(true)
     ShowFeedback("Twinks zurückgesetzt")
+    if type(ns.OwnProfileChangedHook) == "function" then
+        ns.OwnProfileChangedHook()
+    end
+end
+
+-- Für Einstellungen > Profil: eigener Main und alle eigenen Charaktere (Main zuerst)
+-- Rückgabe: Liste (Main zuerst), Main, aktueller Charakter, meta[name] = "note" für aus der Gildennotiz gelesene Einträge
+function ns:GetOwnCharacters()
+    if not ns.Sync or type(ns.Sync.GetOwnProfile) ~= "function" then
+        return {}, nil, "", {}
+    end
+    local own, _, currentPlayer = ns.Sync:GetOwnProfile()
+    local mainName = (type(own) == "table" and type(own.main) == "string" and own.main ~= "") and own.main
+        or (currentPlayer ~= "" and currentPlayer or nil)
+    local list, seen, meta = {}, {}, {}
+    local function Add(name)
+        if type(name) == "string" and name ~= "" and not seen[name] then
+            seen[name] = true
+            list[#list + 1] = name
+            return true
+        end
+        return false
+    end
+    if mainName then
+        Add(mainName)
+    end
+    if type(own) == "table" and type(own.twinks) == "table" then
+        for _, name in ipairs(own.twinks) do
+            Add(name)
+        end
+    elseif currentPlayer ~= "" then
+        Add(currentPlayer)
+    end
+    local edit = OwnEdit()
+    local noteMap = NoteMap()
+    local shortSet = {}
+    for _, name in ipairs(list) do
+        shortSet[ns:StripRealm(name)] = true
+    end
+    -- Herkunft "Gildennotiz": alle Einträge, deren Notiz auf einen eigenen Charakter zeigt (bleibt nach dem Zurücksetzen erhalten)
+    local mainShort = mainName and ns:StripRealm(mainName) or nil
+    for _, name in ipairs(list) do
+        local short = ns:StripRealm(name)
+        if short ~= mainShort and noteMap[short] and shortSet[noteMap[short]] then
+            meta[name] = "note"
+        end
+    end
+    -- solange die Liste nicht selbst geändert wurde, ergänzt die Gildennotiz fehlende Twinks
+    if not edit.custom then
+        local fromNote = {}
+        for twinkName, noteMain in pairs(noteMap) do
+            if shortSet[noteMain] and not shortSet[twinkName] and not edit.removed[twinkName] then
+                fromNote[#fromNote + 1] = twinkName
+            end
+        end
+        table.sort(fromNote)
+        for _, name in ipairs(fromNote) do
+            if Add(name) then
+                meta[name] = "note"
+            end
+        end
+    end
+    return list, mainName, currentPlayer, meta
+end
+
+local function CommitOwn(mainName, list)
+    local own = ns.Sync:GetOwnProfile()
+    local discordVal = type(own) == "table" and own.discord or ""
+    ns.Sync:UpdateOwnProfile(discordVal, mainName, list)
+    lastSyncedOwnUpdatedAt = nil
+    RefreshOwnProfileUI(true)
+    if type(ns.OwnProfileChangedHook) == "function" then
+        ns.OwnProfileChangedHook()
+    end
+end
+
+function ns:SetOwnMain(name)
+    if not ns.Sync then
+        return false
+    end
+    local list = ns:GetOwnCharacters()
+    local found = false
+    for _, n in ipairs(list) do
+        if n == name then
+            found = true
+        end
+    end
+    if not found then
+        return false
+    end
+    OwnEdit().custom = true
+    CommitOwn(name, list)
+    return true
+end
+
+-- Rückgabe: true oder false, Fehlertext
+function ns:AddOwnTwink(rawName, confirmed)
+    if not ns.Sync then
+        return false, "Nicht verfügbar."
+    end
+    -- Charaktername besteht auf Forever aus Vorname und Nachname (ein Leerzeichen dazwischen)
+    local name = ns:StripRealm((tostring(rawName or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")))
+    if name == "" then
+        return false, "Bitte einen Namen eingeben."
+    end
+    if name:find("[%d%c|,;%-%+%*/]") or #name > 40 then
+        return false, "Ungültiger Charaktername."
+    end
+    local roster = ns:GetRoster()
+    local inGuild = false
+    if roster.loaded and type(ns.ResolveGuildMemberName) == "function" then
+        local guildName = ns:ResolveGuildMemberName(name)
+        if guildName then
+            name, inGuild = guildName, true
+        end
+    end
+    local list, mainName = ns:GetOwnCharacters()
+    for _, n in ipairs(list) do
+        if ns:LowerUTF8(n) == ns:LowerUTF8(name) then
+            return false, "Ist schon in der Liste."
+        end
+    end
+    -- Ob ein Charakter außerhalb der Gilde existiert, lässt sich nicht prüfen: Name zur Kontrolle bestätigen lassen
+    if not inGuild and not confirmed then
+        return "confirm", name
+    end
+    local edit = OwnEdit()
+    edit.custom = true
+    edit.removed[name] = nil
+    list[#list + 1] = name
+    CommitOwn(mainName or name, list)
+    return true
+end
+
+-- Main und der aktuell eingeloggte Charakter lassen sich nicht entfernen
+function ns:RemoveOwnTwink(name)
+    if not ns.Sync then
+        return false
+    end
+    local list, mainName, currentPlayer = ns:GetOwnCharacters()
+    if name == mainName or name == currentPlayer then
+        return false
+    end
+    local newList = {}
+    for _, n in ipairs(list) do
+        if n ~= name then
+            newList[#newList + 1] = n
+        end
+    end
+    local edit = OwnEdit()
+    edit.custom = true
+    edit.removed[name] = true
+    CommitOwn(mainName, newList)
+    return true
+end
+
+function ns:AskResetTwinks()
+    if not ns.Sync then
+        return
+    end
+    local _, _, currentPlayer = ns.Sync:GetOwnProfile()
+    if currentPlayer == "" then
+        return
+    end
+    if type(StaticPopupDialogs) == "table" and type(StaticPopup_Show) == "function" then
+        StaticPopup_Show("AETERNUM_CONFIRM_RESET_TWINKS", currentPlayer)
+    else
+        PerformResetTwinks()
+    end
 end
 
 if type(StaticPopupDialogs) == "table" then
     StaticPopupDialogs["AETERNUM_CONFIRM_RESET_TWINKS"] = {
-        text = "Möchtest du deine Twink-Liste wirklich zurücksetzen?\n\nDein Main und deine Twink-Liste werden auf %s zurückgesetzt.",
+        text = "Möchtest du deine Twink-Liste wirklich zurücksetzen?\n\nDie Liste wird neu aus den Gildennotizen eingelesen. Eigene Änderungen gehen verloren.",
         button1 = YES or "Ja",
         button2 = CANCEL or "Abbrechen",
         OnAccept = PerformResetTwinks,
@@ -1844,7 +2325,7 @@ local function Build(parent)
     profilePanel = CreateFrame("Frame", nil, parent, panelTemplate)
     profilePanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
     profilePanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
-    profilePanel:SetHeight(108)
+    profilePanel:SetHeight(112)
 
     if type(profilePanel.SetBackdrop) == "function" then
         profilePanel:SetBackdrop({
@@ -1860,12 +2341,13 @@ local function Build(parent)
         profilePanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
     end
 
-    local profileTitle = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    local profileTitle = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     profileTitle:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -8)
     profileTitle:SetText("Mein Profil")
+    P.titleFS = profileTitle
     profileTitle:SetTextColor(0.87, 0.90, 0.78)
 
-    feedbackText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    feedbackText = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     feedbackText:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -12, -10)
     feedbackText:SetJustifyH("RIGHT")
     feedbackText:SetTextColor(0.35, 0.90, 0.35)
@@ -1878,111 +2360,111 @@ local function Build(parent)
     profileLine:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -30)
     profileLine:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -30)
 
-    mainLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    mainLabel = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     mainLabel:SetJustifyH("LEFT")
     mainLabel:SetWordWrap(false)
 
-    twinksLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    twinksLabel = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     twinksLabel:SetJustifyH("LEFT")
-    twinksLabel:SetWordWrap(false)
-
-    rankLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    rankLabel:SetJustifyH("LEFT")
-    rankLabel:SetWordWrap(false)
-
-    discordLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    discordLabel:SetJustifyH("LEFT")
-    discordLabel:SetText("Discord:")
-    discordLabel:SetTextColor(0.72, 0.77, 0.63)
-
-    discordValueText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    discordValueText:SetJustifyH("LEFT")
-    discordValueText:SetWordWrap(false)
-    discordValueText:SetTextColor(0.62, 0.80, 1.0)
-    discordValueText:Hide()
-
-    discordBox = CreateFrame("EditBox", "AeternumMembersDiscordBox", profilePanel, "InputBoxTemplate")
-    discordBox:SetSize(180, 22)
-    discordBox:SetAutoFocus(false)
-    discordBox:SetMaxLetters(32)
-
-    discordBox:SetScript("OnEditFocusGained", function()
-        isEditingDiscord = true
-    end)
-
-    discordBox:SetScript("OnEditFocusLost", function()
-        isEditingDiscord = false
-    end)
-
-    discordBox:SetScript("OnEnterPressed", function(self)
-        self:ClearFocus()
-        SaveDiscordChanges()
-    end)
-
-    discordBox:SetScript("OnEscapePressed", function(self)
-        self:ClearFocus()
-    end)
-
-    discordHintText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    discordHintText:SetJustifyH("LEFT")
-    discordHintText:SetWordWrap(false)
-    discordHintText:SetTextColor(0.55, 0.59, 0.50)
-
-    saveBtn = CreateActionButton(profilePanel, 174, 20, "Discord speichern", true)
-    saveBtn:SetScript("OnClick", function()
-        if discordBox then
-            discordBox:ClearFocus()
-        end
-        SaveDiscordChanges()
-    end)
-
-    setMainBtn = CreateActionButton(profilePanel, 174, 20, "Aktueller Char als Main", false)
-    setMainBtn:SetScript("OnClick", function()
-        if not ns.Sync then
+    twinksLabel:SetJustifyV("TOP")
+    -- viele Twinks: auf max. 2 Zeilen begrenzen (der Rest wird mit "..." gekürzt, volle Liste im Tooltip)
+    twinksLabel:SetWordWrap(true)
+    if type(twinksLabel.SetMaxLines) == "function" then
+        twinksLabel:SetMaxLines(2)
+    end
+    P.twinksHover = CreateFrame("Frame", nil, profilePanel)
+    P.twinksHover:EnableMouse(true)
+    P.twinksHover:SetScript("OnEnter", function(self)
+        if not GameTooltip or #P.twinkNames == 0 then
             return
         end
-        local own, _, currentPlayer = ns.Sync:GetOwnProfile()
-        if currentPlayer == "" then
-            return
-        end
-        local discordVal = (not hasMappedDiscord and discordBox) and (discordBox:GetText() or "")
-            or (type(own) == "table" and own.discord or "")
-        ns.Sync:UpdateOwnProfile(discordVal, currentPlayer, own and own.twinks)
-        lastSyncedOwnUpdatedAt = nil
-        RefreshOwnProfileUI(true)
-        ShowFeedback("Main aktualisiert")
-    end)
-
-    resetTwinksBtn = CreateActionButton(profilePanel, 174, 20, "Twinks zurücksetzen", false)
-    resetTwinksBtn:SetScript("OnClick", function()
-        if not ns.Sync then
-            return
-        end
-        local _, _, currentPlayer = ns.Sync:GetOwnProfile()
-        if currentPlayer == "" then
-            return
-        end
-        if type(StaticPopupDialogs) == "table" and type(StaticPopup_Show) == "function" then
-            StaticPopup_Show("AETERNUM_CONFIRM_RESET_TWINKS", currentPlayer)
-        else
-            PerformResetTwinks()
-        end
-    end)
-    resetTwinksBtn:SetScript("OnEnter", function(self)
-        if not GameTooltip then
-            return
-        end
-        GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+        GameTooltip:SetOwner(self, "ANCHOR_NONE")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine("Twinks zurücksetzen", 0.72, 0.77, 0.63)
-        GameTooltip:AddLine("Setzt die eigene Twink-Liste und den Main auf den aktuell eingeloggten Charakter zurück.", 0.9, 0.9, 0.9, true)
+        GameTooltip:AddLine(string.format("Twinks (%d)", #P.twinkNames), 1, 0.82, 0)
+        for _, text in ipairs(P.twinkNames) do
+            GameTooltip:AddLine(text, 1, 1, 1)
+        end
+        -- neben dem Mauszeiger, nach rechts oben versetzt (steht über den Twink-Namen)
+        local cx, cy = GetCursorPosition()
+        local scale = (UIParent and UIParent:GetEffectiveScale()) or 1
+        GameTooltip:ClearAllPoints()
+        GameTooltip:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", cx / scale + 14, cy / scale + 18)
         GameTooltip:Show()
     end)
-    resetTwinksBtn:SetScript("OnLeave", function()
+    P.twinksHover:SetScript("OnLeave", function()
         if GameTooltip then
             GameTooltip:Hide()
         end
     end)
+
+    -- Meine Rolle: eigener Bereich rechts, Überschrift wie "Mein Profil"
+    P.roleLabel = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+    P.roleLabel:SetJustifyH("LEFT")
+    P.roleLabel:SetText("Meine Rolle")
+    P.roleLabel:SetTextColor(0.87, 0.90, 0.78)
+    P.roleSep = profilePanel:CreateTexture(nil, "ARTWORK")
+    P.roleSep:SetTexture("Interface\\Buttons\\WHITE8x8")
+    P.roleSep:SetVertexColor(0.29, 0.33, 0.31, 0.90)
+    P.roleSep:SetWidth(ns:PixelSize(P.roleSep))
+    P.roleIcon = profilePanel:CreateTexture(nil, "ARTWORK")
+    P.roleIcon:SetSize(36, 36)
+    P.roleValue = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+    P.roleValue:SetJustifyH("LEFT")
+    P.roleValue:SetTextColor(0.87, 0.89, 0.83)
+
+    rankLabel = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    rankLabel:SetJustifyH("LEFT")
+    rankLabel:SetWordWrap(false)
+
+    discordLabel = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    discordLabel:SetJustifyH("LEFT")
+    discordLabel:SetText("Discord:")
+    discordLabel:SetTextColor(1, 0.82, 0)
+
+    P.profLabel = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    P.profLabel:SetJustifyH("LEFT")
+    P.profLabel:SetText("Berufe:")
+    P.profLabel:SetTextColor(1, 0.82, 0)
+    -- Berufe: eine Textzeile je Beruf (untereinander, bündig hinter "Berufe:")
+    P.profLines = {}
+    for i = 1, P.maxLines do
+        local line = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+        line:SetJustifyH("LEFT")
+        line:SetWordWrap(false)
+        line:SetTextColor(0.87, 0.89, 0.83)
+        P.profLines[i] = line
+    end
+    P.profValue = P.profLines[1]
+
+    discordValueText = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    discordValueText:SetJustifyH("LEFT")
+    discordValueText:SetWordWrap(false)
+    discordValueText:SetTextColor(0.87, 0.89, 0.83)
+    discordValueText:Hide()
+
+    -- Tooltip auf Discord-Zeile: Hinweis, wenn der Name aus dem zentralen Mapping kommt
+    local discordHover = CreateFrame("Frame", nil, profilePanel)
+    discordHover:EnableMouse(true)
+    discordHover:SetPoint("TOPLEFT", discordLabel, "TOPLEFT", 0, 0)
+    discordHover:SetPoint("BOTTOMRIGHT", discordValueText, "BOTTOMRIGHT", 0, 0)
+    discordHover:SetScript("OnEnter", function(self)
+        if hasMappedDiscord and GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText("Discord", 1, 0.82, 0)
+            GameTooltip:AddLine("Aus dem zentralen Mapping, keine manuelle Änderung möglich.", 0.87, 0.89, 0.83, true)
+            GameTooltip:Show()
+        end
+    end)
+    discordHover:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+
+    discordHintText = profilePanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    discordHintText:SetJustifyH("LEFT")
+    discordHintText:SetWordWrap(false)
+    discordHintText:SetTextColor(0.55, 0.59, 0.50)
 
     local function LayoutProfilePanel()
         if not profilePanel then
@@ -1992,49 +2474,82 @@ local function Build(parent)
         if w < 200 then
             w = 854
         end
-        local btnAreaW = 186
-        local leftW = math.floor(math.max(200, (w - btnAreaW - 36) * 0.52))
-        local midX = 12 + leftW + 14
-        local midW = math.max(160, w - midX - btnAreaW - 10)
+        local roleAreaW = 150
+        local sepX = w - 12 - roleAreaW - 10
+        local leftArea = sepX - 12
+        local leftW = math.floor(math.max(190, leftArea * 0.55))
+        local colX = 12 + leftW + 14
+
+        -- senkrechter Trenner und "Meine Rolle" rechts
+        P.roleSep:ClearAllPoints()
+        P.roleSep:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", sepX, -8)
+        P.roleSep:SetPoint("BOTTOMLEFT", profilePanel, "BOTTOMLEFT", sepX, 8)
+        P.roleLabel:ClearAllPoints()
+        P.areaLeft = sepX + 1
+        P.areaRight = w - 4
+        P.roleLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", P.areaLeft, -8)
+        P.roleLabel:SetWidth(P.areaRight - P.areaLeft)
+        P.roleLabel:SetJustifyH("CENTER")
+        P.PlaceOwnRole()
 
         mainLabel:ClearAllPoints()
         mainLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -38)
         mainLabel:SetWidth(leftW)
 
+        -- Twinks: bis zu 2 Zeilen, Höhe passt sich an; Gildenrang hängt direkt darunter
         twinksLabel:ClearAllPoints()
-        twinksLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -58)
+        twinksLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -56)
         twinksLabel:SetWidth(leftW)
+        P.twinksHover:ClearAllPoints()
+        P.twinksHover:SetPoint("TOPLEFT", twinksLabel, "TOPLEFT", 0, 0)
+        P.twinksHover:SetPoint("BOTTOMRIGHT", twinksLabel, "BOTTOMRIGHT", 0, 0)
 
         rankLabel:ClearAllPoints()
-        rankLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -78)
+        rankLabel:SetPoint("TOPLEFT", twinksLabel, "BOTTOMLEFT", 0, -4)
         rankLabel:SetWidth(leftW)
 
+        -- Discord: ganz rechts im linken Bereich, Name rechts neben der Überschrift
+        local discBlockW = 150
+        local discX = sepX - 12 - discBlockW
         discordLabel:ClearAllPoints()
-        discordLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", midX, -38)
-        discordLabel:SetWidth(midW)
-
+        discordLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", discX, -38)
+        discordLabel:SetWidth(math.ceil(discordLabel:GetStringWidth() or 50) + 2)
+        discordLabel:SetJustifyH("LEFT")
         discordValueText:ClearAllPoints()
-        discordValueText:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", midX, -58)
-        discordValueText:SetWidth(midW)
+        discordValueText:SetPoint("TOPLEFT", discordLabel, "TOPRIGHT", 6, 0)
+        discordValueText:SetWidth(math.max(40, discBlockW - 56))
+        discordValueText:SetJustifyH("LEFT")
 
-        discordBox:ClearAllPoints()
-        discordBox:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", midX + 4, -56)
-        discordBox:SetWidth(math.min(210, math.max(120, midW - 8)))
+        -- Berufe: mittig zwischen den Zeilen links und Discord, ein Beruf pro Zeile unter der Überschrift
+        P.gapLeft = colX
+        P.gapRight = discX
+        for i, line in ipairs(P.profLines) do
+            line:ClearAllPoints()
+            if i == 1 then
+                line:SetPoint("TOPLEFT", P.profLabel, "BOTTOMLEFT", 0, -4)
+            else
+                line:SetPoint("TOPLEFT", P.profLines[i - 1], "BOTTOMLEFT", 0, -1)
+            end
+            line:SetWidth(math.max(80, discX - P.gapLeft - 12))
+        end
+        P.profLabel:SetWidth(math.ceil(P.profLabel:GetStringWidth() or 46) + 2)
+        P.PlaceProfBlock()
 
+        -- Hinweis rechts neben "Mein Profil"
         discordHintText:ClearAllPoints()
-        discordHintText:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", midX, -82)
-        discordHintText:SetWidth(midW)
+        discordHintText:SetPoint("LEFT", profileTitle, "RIGHT", 12, -1)
+        discordHintText:SetWidth(320)
     end
     layoutProfilePanel = LayoutProfilePanel
     LayoutProfilePanel()
     profilePanel:SetScript("OnSizeChanged", LayoutProfilePanel)
 
-    local controlsY = -116
+    local controlsY = -120
 
     -- Filterelemente in Reihenfolge; LayoutFilters bricht sie bei Platzmangel einzeln in die nächste Zeile um
     local filterItems = {}
 
-    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, controlsY - 5)
     searchLabel:SetText("Suche:")
     searchLabel:SetTextColor(0.87, 0.89, 0.83)
@@ -2045,7 +2560,7 @@ local function Build(parent)
     searchBox:SetAutoFocus(false)
     searchBox:SetMaxLetters(50)
 
-    local searchPlaceholder = searchBox:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    local searchPlaceholder = searchBox:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     searchPlaceholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
     searchPlaceholder:SetText("Name, Discord, Rolle...")
     -- Suchfeld so breit, dass der Beispieltext nicht darüber hinausgeht
@@ -2082,7 +2597,7 @@ local function Build(parent)
     local function AddCheck(globalName, text, filterKey, onClick)
         local check = CreateFrame("CheckButton", globalName, parent, "UICheckButtonTemplate")
         check:SetSize(24, 24)
-        local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        local label = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         label:SetPoint("LEFT", check, "RIGHT", 2, 0)
         label:SetText(text)
         label:SetTextColor(0.87, 0.89, 0.83)
@@ -2197,7 +2712,7 @@ local function Build(parent)
     resetFiltersBtn = ns.UI:CreateResetFiltersButton(parent, ResetAllFilters)
     resetFiltersBtn:SetPoint("LEFT", searchClearBtn, "RIGHT", 8, 0)
 
-    statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    statusText = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 30)
     statusText:SetJustifyH("RIGHT")
     statusText:SetTextColor(0.75, 0.78, 0.70)
@@ -2268,7 +2783,7 @@ local function Build(parent)
     headerFrame:SetHeight(HEADER_HEIGHT)
 
     local function HeaderText(text)
-        local fs = headerFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        local fs = headerFrame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         fs:SetJustifyH("LEFT")
         fs:SetWordWrap(false)
         fs:SetText(text)
@@ -2411,7 +2926,7 @@ local function Build(parent)
         end
     end)
 
-    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     emptyText:SetPoint("CENTER", listPanel, "CENTER", -10, 0)
     emptyText:SetText("Keine passenden Spieler gefunden.")
     emptyText:Hide()

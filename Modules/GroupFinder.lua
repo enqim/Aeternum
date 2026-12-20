@@ -20,18 +20,19 @@ local _, ns = ...
 --   LFG|Q                                    Anfrage nach dem aktuellen Stand
 -- Gruppen und Anmeldungen werden jede Minute erneuert und verfallen nach 200 Sekunden ohne Lebenszeichen.
 --
--- Dungeon-Levelbereiche: Icy Veins "WoW Forever Dungeons Overview" (Stand Dezember 2026). Die Quellen weichen
--- bei einzelnen Dungeons voneinander ab; Namen: Client-Name (Gebiets-ID), im deutschen Client sonst Deutsch (aus AchievementsClassic), sonst englisch.
--- Schlachtzüge: nur die bestätigten (Barrow Deeps 10, Hyjal Summit 20, Onyxia's Lair 40, jeweils Stufe 60).
+-- Dungeons (lua\Dungeons.lua) und Schlachtzüge (lua\Raids.lua) kommen aus den zentralen Listen; dort stehen auch
+-- Namen, Levelbereiche und Quellen. Anzeigename: Client-Name (Gebiets-ID), im deutschen Client sonst Deutsch, sonst englisch.
 -- Weitere Aktivitäten lassen sich über "Benutzerdefiniert" suchen.
 
 local GF = {}
 ns.GroupFinder = GF
 
+local W = {} -- Fenster- und Listenreferenzen gebündelt (Lua-Limit: 60 Upvalues je Funktion, 200 Locals je Datei)
 local WHITE = "Interface\\Buttons\\WHITE8x8"
 local MODULE_ID = "groupfinder"
 local MSG = "LFG"
-local STALE_AFTER = 200
+local STALE_AFTER = 600 -- Einträge ohne Lebenszeichen (offline) verfallen nach 10 Minuten
+local OFFLINE_LIMIT = 600 -- länger offline: eigene Suche und Anmeldungen beim nächsten Login beenden
 local HEARTBEAT = 60
 local TITLE_CHARS, NOTE_CHARS = 30, 40
 local ICON_SIZE = 16
@@ -80,71 +81,36 @@ local TALENT_ROLES = {
     WARLOCK = { "D", "D", "D" },
 }
 
+-- Dungeons kommen zentral aus lua\Dungeons.lua, Schlachtzüge aus lua\Raids.lua
 -- { key, name, min, max, size (nur Schlachtzug) }
-local DUNGEONS = {
-    { "rfc", "Ragefire Chasm", 13, 18 },
-    { "hot", "Hall of Thanes", 13, 20 },
-    { "rol", "Ruins of Lordaeron", 15, 22 },
-    { "wc", "Wailing Caverns", 15, 24 },
-    { "dm", "Deadmines", 17, 26 },
-    { "sfk", "Shadowfang Keep", 20, 30 },
-    { "bfd", "Blackfathom Deeps", 24, 32 },
-    { "stock", "Stormwind Stockades", 24, 32 },
-    { "exw", "Excavation Site: Wetlands", 26, 33 },
-    { "dal", "City of Dalaran", 28, 35 },
-    { "gnome", "Gnomeregan", 29, 38 },
-    { "rfk", "Razorfen Kraul", 29, 38 },
-    { "smg", "Scarlet Monastery - Graveyard", 30, 38 },
-    { "sml", "Scarlet Monastery - Library", 33, 41 },
-    { "drown", "The Drowned City", 35, 40 },
-    { "sma", "Scarlet Monastery - Armory", 36, 44 },
-    { "rfd", "Razorfen Downs", 37, 46 },
-    { "smc", "Scarlet Monastery - Cathedral", 38, 46 },
-    { "krol", "Krol'dok Stronghold", 40, 45 },
-    { "ulda", "Uldaman", 41, 51 },
-    { "zf", "Zul'Farrak", 44, 54 },
-    { "mara", "Maraudon", 46, 55 },
-    { "alcaz", "Alcaz Prison", 48, 53 },
-    { "st", "Sunken Temple", 50, 60 },
-    { "brd", "Blackrock Depths", 52, 60 },
-    { "dme", "Dire Maul (East)", 54, 60 },
-    { "bmh", "Blackmaw Hold", 55, 60 },
-    { "lbrs", "Lower Blackrock Spire", 55, 60 },
-    { "dmw", "Dire Maul (West)", 56, 60 },
-    { "dmn", "Dire Maul (North)", 56, 60 },
-    { "scholo", "Scholomance", 58, 60 },
-    { "shaper", "Shaper's Terrace", 58, 60 },
-    { "stratl", "Stratholme (Live)", 58, 60 },
-    { "stratu", "Stratholme (Undead)", 58, 60 },
-    { "ubrs", "Upper Blackrock Spire", 58, 60 },
-}
-local RAIDS = {
-    { "barrow", "The Barrow Deeps", 60, 60, 10 },
-    { "hyjal", "Hyjal Summit", 60, 60, 20 },
-    { "ony", "Onyxia's Lair", 60, 60, 40 },
-}
+local DUNGEONS = {}
+for _, d in ipairs(ns.Dungeons and ns.Dungeons.list or {}) do
+    DUNGEONS[#DUNGEONS + 1] = { d.key, d.name, d.min, d.max }
+end
+local RAIDS = {}
+for _, r in ipairs(ns.Raids and ns.Raids.list or {}) do
+    RAIDS[#RAIDS + 1] = { r.key, r.name, r.min, r.max, r.size }
+end
 
--- Deutsche Namen (aus dem Addon AchievementsClassic 1.22, locales/classic und locales/forever)
-local DE_NAME = {
-    rfc = "Ragefireabgrund", hot = "Die Halle der Thanen", rol = "Die Ruinen von Lordaeron",
-    wc = "Höhlen des Wehklagens", dm = "Todesminen", sfk = "Burg Shadowfang",
-    bfd = "Blackfathom-Tiefe", stock = "Verlies von Stormwind", exw = "Ausgrabungsstätte: Sumpfland",
-    dal = "Dalaran", gnome = "Gnomeregan", rfk = "Kral von Razorfen",
-    smg = "Scharlachrotes: Friedhof", sml = "Scharlachrotes: Bibliothek",
-    sma = "Scharlachrotes: Waffenkammer", smc = "Scharlachrotes: Kathedrale",
-    drown = "Die Versunkene Stadt", rfd = "Hügel von Razorfen", krol = "Feste Krol'dok",
-    ulda = "Uldaman", zf = "Zul'Farrak", mara = "Maraudon", alcaz = "Gefängnis von Alcaz",
-    st = "Der Tempel von Atal'Hakkar", brd = "Schwarzfelstiefen (BRD)", dme = "Düsterbruch (Ost)",
-    bmh = "Die Schwarzschlundfeste", lbrs = "Untere Schwarzfelsspitze (LBRS)", dmw = "Düsterbruch (West)",
-    dmn = "Düsterbruch (Nord)", scholo = "Scholomance", shaper = "Die Terrasse des Formers",
-    stratl = "Stratholme (Lebend)", stratu = "Stratholme (Untot)", ubrs = "Obere Schwarzfelsspitze (UBRS)",
-    barrow = "Die Tiefengrabhügel", hyjal = "Hyjalgipfel", ony = "Onyxias Hort",
-}
--- Gebiets-IDs der neuen Forever-Instanzen (aus AchievementsClassic): der Client liefert den Namen in seiner Sprache
-local AREA_ID = {
-    hot = 16919, rol = 16611, exw = 16732, dal = 16560, drown = 16550, krol = 16842,
-    alcaz = 16620, bmh = 16554, shaper = 16667, hyjal = 16597, barrow = 16871,
-}
+-- Deutsche Namen und Gebiets-IDs (der Client liefert den Namen in seiner Sprache) aus den zentralen Listen
+local DE_NAME = {}
+for _, d in ipairs(ns.Dungeons and ns.Dungeons.list or {}) do
+    DE_NAME[d.key] = d.de
+end
+for _, r in ipairs(ns.Raids and ns.Raids.list or {}) do
+    DE_NAME[r.key] = r.de
+end
+local AREA_ID = {}
+for _, d in ipairs(ns.Dungeons and ns.Dungeons.list or {}) do
+    if d.areaId then
+        AREA_ID[d.key] = d.areaId
+    end
+end
+for _, r in ipairs(ns.Raids and ns.Raids.list or {}) do
+    if r.areaId then
+        AREA_ID[r.key] = r.areaId
+    end
+end
 
 local CATS = {
     { id = "dungeon", label = "Dungeon", list = DUNGEONS },
@@ -980,7 +946,7 @@ local function GuildText(leader)
         OwnName(), RoleName(roles), PlayerLevel(), leader, ActivityName(g), range)
 end
 
--- Per Klick im Gildenchat posten (mit Cooldown-Sperre)
+-- Nur per Klick, mit Sperre
 local function PostToGuild(leader)
     if not ns.initialized or type(SendChatMessage) ~= "function"
         or type(IsInGuild) ~= "function" or not IsInGuild()
@@ -1008,6 +974,14 @@ local function Invite(name)
         C_PartyInfo.InviteUnit(name)
     elseif type(InviteUnit) == "function" then
         InviteUnit(name)
+    end
+end
+
+local function Whisper(name)
+    if type(ChatFrame_SendTell) == "function" then
+        ChatFrame_SendTell(name)
+    elseif type(ChatFrame_OpenChat) == "function" then
+        ChatFrame_OpenChat("/w " .. name .. " ")
     end
 end
 
@@ -1195,14 +1169,14 @@ local function GetMiniSection(i)
     end
     sec = CreateFrame("Frame", nil, mini)
     sec:SetWidth(280)
-    sec.header = sec:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    sec.header = sec:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     sec.header:SetPoint("TOPLEFT", sec, "TOPLEFT", 0, 0)
     sec.header:SetJustifyH("LEFT")
-    sec.body = sec:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    sec.body = sec:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     sec.body:SetJustifyH("LEFT")
     sec.body:SetSpacing(2)
     sec.body:SetWidth(280)
-    sec.chat = MakeFlatButton(sec, "Gildenchat", 90, 20)
+    sec.chat = MakeFlatButton(sec, "Gildenpost", 90, 20)
     sec.chat:SetPoint("TOPRIGHT", sec, "TOPRIGHT", 0, 0)
     sec.chat:SetScript("OnClick", function(self)
         if self.arg then
@@ -1212,7 +1186,8 @@ local function GetMiniSection(i)
     end)
     sec.chat:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Anfrage im Gildenchat posten", 1, 0.82, 0)
+        GameTooltip:AddLine("Im Gildenchat posten", 1, 0.82, 0)
+        GameTooltip:AddLine(string.format("Cooldown: %d Sekunden", CHAT_COOLDOWN), 0.64, 0.67, 0.60)
         GameTooltip:Show()
     end)
     sec.chat:SetScript("OnLeave", function()
@@ -1258,7 +1233,7 @@ local function EnsureMini()
         mini:SetPoint("TOP", UIParent, "TOP", 0, -180)
     end
 
-    local title = mini:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local title = mini:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     title:SetPoint("TOPLEFT", mini, "TOPLEFT", 10, -8)
     title:SetText("Aeternum – Gruppensuche")
     title:SetTextColor(0.72, 0.77, 0.63)
@@ -1351,16 +1326,13 @@ end
 -- Hauptseite
 -- ---------------------------------------------------------------------------------------------
 
-local rootFrame, actScroll, actChild, grpScroll, grpChild, appScroll, appChild
-local grpEmpty, appEmpty
-local actRows, grpRows, appRows = {}, {}, {}
-local catButtons = {}
-local roleButtons = {}
-local OpenActMenu -- Rechtsklick-Menü der Aktivitätsliste (in Build gesetzt)
-local startBtn, titleBox, noteBox, hintText, startTime, showAllCheck, showAllLabel
-local bottomPanel, optFrame
+W.actRows, W.grpRows, W.appRows = {}, {}, {}
+W.catButtons = {}
+W.roleButtons = {}
+-- Rechtsklick-Menü der Aktivitätsliste (in Build gesetzt)
 local BOTTOM_BASE_HEIGHT, TITLE_ROW_HEIGHT = 134, 44
-local needBoxes = {}
+
+W.needBoxes = {}
 local refreshPending = false
 
 local function MakePanel(parent)
@@ -1430,7 +1402,7 @@ MakeFlatButton = function(parent, text, width, height)
     hl:SetTexture(WHITE)
     hl:SetVertexColor(1, 1, 1, 0.08)
     hl:SetAllPoints(btn)
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     btn.label:SetText(text)
     StyleFlat(btn, false)
@@ -1456,7 +1428,7 @@ local function MakeCenterEdit(parent, width, numeric, maxLetters)
     box:SetSize(width, 22)
     box:SetAutoFocus(false)
     box:SetMaxLetters(maxLetters or 5)
-    box:SetFontObject(GameFontHighlight)
+    box:SetFontObject(AeternumGameFontHighlight)
     box:SetJustifyH("CENTER")
     box:SetTextInsets(0, 0, 0, 0)
     if numeric then
@@ -1524,11 +1496,11 @@ local function ActivityList()
 end
 
 local function GetActRow(i)
-    local row = actRows[i]
+    local row = W.actRows[i]
     if row then
         return row
     end
-    row = CreateFrame("Button", nil, actChild)
+    row = CreateFrame("Button", nil, W.actChild)
     row:SetHeight(26)
     row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row.hl = row:CreateTexture(nil, "HIGHLIGHT")
@@ -1539,11 +1511,11 @@ local function GetActRow(i)
     row.sel:SetTexture(WHITE)
     row.sel:SetVertexColor(0.30, 0.34, 0.31, 0.9)
     row.sel:SetAllPoints(row)
-    row.range = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    row.range = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     row.range:SetPoint("RIGHT", row, "RIGHT", -10, 0)
     row.range:SetJustifyH("RIGHT")
     row.range:SetTextColor(0.60, 0.64, 0.56)
-    row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    row.text = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
     row.text:SetPoint("RIGHT", row.range, "LEFT", -8, 0)
     row.text:SetJustifyH("LEFT")
@@ -1562,8 +1534,8 @@ local function GetActRow(i)
     end)
     row:SetScript("OnClick", function(self, button)
         if button == "RightButton" then
-            if OpenActMenu then
-                OpenActMenu()
+            if W.OpenActMenu then
+                W.OpenActMenu()
             end
             return
         end
@@ -1573,7 +1545,7 @@ local function GetActRow(i)
         end
         RefreshPage()
     end)
-    actRows[i] = row
+    W.actRows[i] = row
     return row
 end
 
@@ -1583,16 +1555,16 @@ local function GetRow(pool, parent, i)
         return row
     end
     row = CreateFrame("Frame", nil, parent)
-    row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    row.text = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
     row.text:SetPoint("RIGHT", row, "RIGHT", -92, 0)
     row.text:SetJustifyH("LEFT")
     row.text:SetWordWrap(false)
-    row.toggle = row:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    row.toggle = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     row.toggle:SetPoint("RIGHT", row, "RIGHT", -12, 0)
-    row.toggle:SetTextColor(1, 0.82, 0.30)
+    ns.UI:SetActiveColor(row.toggle)
     row.toggle:Hide()
-    row.note = row:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    row.note = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     row.note:SetJustifyH("LEFT")
     row.note:SetWordWrap(false)
     row.btn = MakeFlatButton(row, "", 82, 18)
@@ -1609,20 +1581,24 @@ local function GetRow(pool, parent, i)
             Invite(arg)
         end
     end)
-    row.chat = MakeFlatButton(row, "Gildenchat", 90, 20)
-    row.chat:SetPoint("RIGHT", row.btn, "LEFT", -6, 0)
-    row.chat:SetScript("OnClick", function(self)
+    -- Sprechblase: Spieler anflüstern
+    row.whisper = MakeFlatButton(row, "", 26, 20)
+    row.whisper:SetPoint("RIGHT", row.btn, "LEFT", -6, 0)
+    row.whisper.icon = row.whisper:CreateTexture(nil, "ARTWORK")
+    row.whisper.icon:SetTexture("Interface\\ChatFrame\\UI-ChatIcon-Chat-Up")
+    row.whisper.icon:SetSize(16, 16)
+    row.whisper.icon:SetPoint("CENTER", row.whisper, "CENTER", 0, 0)
+    row.whisper:SetScript("OnClick", function(self)
         if self.arg then
-            PostToGuild(self.arg)
-            UpdateChatButtons()
+            Whisper(self.arg)
         end
     end)
-    row.chat:SetScript("OnEnter", function(self)
+    row.whisper:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Anfrage im Gildenchat posten", 1, 0.82, 0)
+        GameTooltip:AddLine("Anflüstern", 1, 0.82, 0)
         GameTooltip:Show()
     end)
-    row.chat:SetScript("OnLeave", function()
+    row.whisper:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
     row.bg = row:CreateTexture(nil, "BACKGROUND")
@@ -1683,14 +1659,6 @@ local function HideMenu()
     end
 end
 
-local function Whisper(name)
-    if type(ChatFrame_SendTell) == "function" then
-        ChatFrame_SendTell(name)
-    elseif type(ChatFrame_OpenChat) == "function" then
-        ChatFrame_OpenChat("/w " .. name .. " ")
-    end
-end
-
 local function EnsureMenu()
     if menuFrame then
         return
@@ -1716,7 +1684,7 @@ local function EnsureMenu()
         menuFrame:SetBackdropColor(0.07, 0.08, 0.08, 0.96)
         menuFrame:SetBackdropBorderColor(0.50, 0.54, 0.46, 1)
     end
-    menuTitle = menuFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    menuTitle = menuFrame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     menuTitle:SetPoint("TOPLEFT", menuFrame, "TOPLEFT", 12, -10)
     menuTitle:SetPoint("RIGHT", menuFrame, "RIGHT", -12, 0)
     menuTitle:SetJustifyH("LEFT")
@@ -1729,7 +1697,7 @@ local function EnsureMenu()
         hl:SetTexture(WHITE)
         hl:SetVertexColor(0.66, 0.70, 0.58, 0.22)
         hl:SetAllPoints(b)
-        local fs = b:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        local fs = b:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
         fs:SetPoint("LEFT", b, "LEFT", 6, 0)
         fs:SetText(text)
         b:SetScript("OnClick", function()
@@ -1786,31 +1754,24 @@ local function SetGroupRow(row, y, g)
     local hasNote = (g.note or "") ~= ""
     local height = hasNote and 46 or 28
     row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", grpChild, "TOPLEFT", 0, -y)
-    row:SetPoint("TOPRIGHT", grpChild, "TOPRIGHT", 0, -y)
+    row:SetPoint("TOPLEFT", W.grpChild, "TOPLEFT", 0, -y)
+    row:SetPoint("TOPRIGHT", W.grpChild, "TOPRIGHT", 0, -y)
     row:SetHeight(height)
     row.bg:SetVertexColor(0.16, 0.19, 0.17, 0.9)
     row.text:SetText(GroupLine(g))
     EnableRowMenu(row, g.leader, true) -- Gruppe: nur Nachricht, keine Einladung
     local me = OwnName()
     local own = g.leader == me
-    local showChat = own or (db and db.applied[g.leader]) and true or false
-    row.chat.arg = g.leader
-    row.chat:SetShown(showChat)
-    -- Beenden steht schon groß unten, daher bei der eigenen Gruppe nicht in der Liste
-    row.chat:ClearAllPoints()
-    if own then
-        row.chat:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-    else
-        row.chat:SetPoint("RIGHT", row.btn, "LEFT", -6, 0)
-    end
+    -- Gruppe: nur Flüstern (kein Einladen); eigene Gruppe: nichts
+    row.whisper.arg = g.leader
+    row.whisper:SetShown(not own)
     row.text:ClearAllPoints()
     if hasNote then
         row.text:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -8)
     else
         row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
     end
-    row.text:SetPoint("RIGHT", showChat and row.chat or row, showChat and "LEFT" or "RIGHT", showChat and -6 or (own and -4 or -92), 0)
+    row.text:SetPoint("RIGHT", own and row or row.whisper, own and "RIGHT" or "LEFT", own and -4 or -6, 0)
     row.note:ClearAllPoints()
     if hasNote then
         row.note:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 7)
@@ -1839,8 +1800,8 @@ local function SetPlayerRow(row, y, p)
     local hasNote = (p.note or "") ~= ""
     local height = hasNote and 46 or 28
     row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", grpChild, "TOPLEFT", 0, -y)
-    row:SetPoint("TOPRIGHT", grpChild, "TOPRIGHT", 0, -y)
+    row:SetPoint("TOPLEFT", W.grpChild, "TOPLEFT", 0, -y)
+    row:SetPoint("TOPRIGHT", W.grpChild, "TOPRIGHT", 0, -y)
     row:SetHeight(height)
     row.bg:SetVertexColor(0.16, 0.19, 0.17, 0.9)
     local own = p.leader == OwnName()
@@ -1854,17 +1815,15 @@ local function SetPlayerRow(row, y, p)
     end
     row.text:SetText(line)
     EnableRowMenu(row, p.leader)
-    row.chat.arg = p.leader
-    row.chat:SetShown(own)
-    row.chat:ClearAllPoints()
-    row.chat:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.whisper.arg = p.leader
+    row.whisper:SetShown(not own)
     row.text:ClearAllPoints()
     if hasNote then
         row.text:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -8)
     else
         row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
     end
-    row.text:SetPoint("RIGHT", own and row.chat or row, own and "LEFT" or "RIGHT", own and -6 or -6, 0)
+    row.text:SetPoint("RIGHT", own and row or row.whisper, own and "RIGHT" or "LEFT", own and -4 or -6, 0)
     row.note:ClearAllPoints()
     if hasNote then
         row.note:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 7)
@@ -1874,7 +1833,11 @@ local function SetPlayerRow(row, y, p)
     else
         row.note:Hide()
     end
-    row.btn:Hide() -- Einladen und Flüstern per Rechtsklick-Menü
+    row.btn:SetShown(not own)
+    if not own then
+        row.btn.label:SetText("Einladen")
+        row.btn.action, row.btn.arg = "invite", p.leader
+    end
     row:Show()
     return height
 end
@@ -1882,18 +1845,21 @@ end
 local function SetApplicantRow(row, y, g, entry)
     ResetRow(row)
     row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", appChild, "TOPLEFT", 0, -y)
-    row:SetPoint("TOPRIGHT", appChild, "TOPRIGHT", 0, -y)
+    row:SetPoint("TOPLEFT", W.appChild, "TOPLEFT", 0, -y)
+    row:SetPoint("TOPRIGHT", W.appChild, "TOPRIGHT", 0, -y)
     row:SetHeight(26)
     row.bg:SetVertexColor(0.16, 0.19, 0.17, 0.9)
     row.text:SetText(ApplicantLine(entry) .. "  |cff9aa28e→|r  " .. ColoredName(g.leader) .. (ActivityShown() and ("  " .. ActivityName(g)) or ""))
     EnableRowMenu(row, entry.name)
-    row.chat:Hide()
+    row.whisper.arg = entry.name
+    row.whisper:Show()
     row.note:Hide()
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
-    row.text:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-    row.btn:Hide() -- Einladen und Flüstern per Rechtsklick-Menü
+    row.text:SetPoint("RIGHT", row.whisper, "LEFT", -6, 0)
+    row.btn:Show()
+    row.btn.label:SetText("Einladen")
+    row.btn.action, row.btn.arg = "invite", entry.name
     row:Show()
 end
 
@@ -1916,8 +1882,8 @@ local function RefreshActivities()
         local row = GetActRow(i)
         row.key = d.key
         row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", actChild, "TOPLEFT", 0, -(i - 1) * 26)
-        row:SetPoint("TOPRIGHT", actChild, "TOPRIGHT", 0, -(i - 1) * 26)
+        row:SetPoint("TOPLEFT", W.actChild, "TOPLEFT", 0, -(i - 1) * 26)
+        row:SetPoint("TOPRIGHT", W.actChild, "TOPRIGHT", 0, -(i - 1) * 26)
         local n = counts[d.key]
         local range = d.min == d.max and tostring(d.min) or (d.min .. " - " .. d.max)
         local size = category == "raid" and (" · " .. d.size .. " Spieler") or ""
@@ -1943,27 +1909,27 @@ local function RefreshActivities()
         row.sel:SetShown(selected[category] == d.key)
         row:Show()
     end
-    for i = #list + 1, #actRows do
-        actRows[i]:Hide()
+    for i = #list + 1, #W.actRows do
+        W.actRows[i]:Hide()
     end
-    actChild:SetHeight(math.max(10, #list * 26))
-    hintText:SetShown(category == "custom" or #list == 0)
+    W.actChild:SetHeight(math.max(10, #list * 26))
+    W.hintText:SetShown(category == "custom" or #list == 0)
     if category == "custom" then
-        hintText:SetText("Benutzerdefiniert: Titel unten eingeben und die Suche starten.")
+        W.hintText:SetText("Benutzerdefiniert: Titel unten eingeben und die Suche starten.")
     elseif #list == 0 then
-        hintText:SetText("Keine Aktivität in deinem Levelbereich. Aktiviere oben „Alle Level“, um alle anzuzeigen.")
+        W.hintText:SetText("Keine Aktivität in deinem Levelbereich. Aktiviere oben „Alle Level“, um alle anzuzeigen.")
     end
 end
 
 local function SetHeadingRow(row, y, text, key)
     ResetRow(row)
     row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", grpChild, "TOPLEFT", 0, -y)
-    row:SetPoint("TOPRIGHT", grpChild, "TOPRIGHT", 0, -y)
+    row:SetPoint("TOPLEFT", W.grpChild, "TOPLEFT", 0, -y)
+    row:SetPoint("TOPRIGHT", W.grpChild, "TOPRIGHT", 0, -y)
     row:SetHeight(24)
     row.bg:SetVertexColor(0.24, 0.27, 0.22, 0.95)
     row.btn:Hide()
-    row.chat:Hide()
+    row.whisper:Hide()
     row.note:Hide()
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row, "LEFT", 8, 0)
@@ -2008,7 +1974,7 @@ local function RefreshList()
     local y, n = 0, 0
     local function Next()
         n = n + 1
-        return GetRow(grpRows, grpChild, n)
+        return GetRow(W.grpRows, W.grpChild, n)
     end
     local collapsed = db and db.collapsed or {}
     SetHeadingRow(Next(), y, string.format("Gruppen (%d)", #groupList), "groups")
@@ -2030,17 +1996,17 @@ local function RefreshList()
             y = y + 30
         end
     end
-    for i = n + 1, #grpRows do
-        grpRows[i]:Hide()
+    for i = n + 1, #W.grpRows do
+        W.grpRows[i]:Hide()
     end
-    grpChild:SetHeight(math.max(10, y))
+    W.grpChild:SetHeight(math.max(10, y))
 end
 
 -- Was fehlt noch, bevor die Suche gestartet werden kann? (nil = alles da)
 local function StartBlockReason()
     local missing = {}
     if category == "custom" then
-        if Clean(titleBox:GetText() or "", TITLE_CHARS) == "" then
+        if Clean(W.titleBox:GetText() or "", TITLE_CHARS) == "" then
             missing[#missing + 1] = "Titel eingeben"
         end
     elseif not (selected[category] and DEF[category][selected[category]]) then
@@ -2055,14 +2021,14 @@ end
 local function RefreshControls()
     for _, cat in ipairs(CATS) do
         if cat.id == category then
-            catButtons.main.label:SetText(cat.label)
-            catButtons.main.label:SetTextColor(1, 0.82, 0) -- gleiche Farbe wie die aktive Auswahl im Menü
+            W.catButtons.main.label:SetText(cat.label)
+            W.catButtons.main.label:SetTextColor(1, 0.82, 0) -- gleiche Farbe wie die aktive Auswahl im Menü
         end
     end
     for _, r in ipairs(ROLE_ORDER) do
         local allowed = (CLASS_ROLES[PlayerClass()] or {})[r]
         local on = allowed and MyRoles()[r]
-        local b = roleButtons[r]
+        local b = W.roleButtons[r]
         -- Kein Rahmen: ausgewählt = farbig, nicht ausgewählt = farblos, nicht wählbar = farblos und abgedunkelt
         b.check:SetChecked(allowed and on and true or false)
         if allowed then
@@ -2078,14 +2044,14 @@ local function RefreshControls()
     local searching = db and db.search ~= nil
     if searching then
         local sa = db.search.startAt or 0
-        startTime:SetText(sa > 0 and date("%H:%M", sa) or "")
-        needBoxes.T.SetValue(needBoxes.T, db.search.needT or 0)
-        needBoxes.H.SetValue(needBoxes.H, db.search.needH or 0)
-        needBoxes.D.SetValue(needBoxes.D, db.search.needD or 0)
+        W.startTime:SetText(sa > 0 and date("%H:%M", sa) or "")
+        W.needBoxes.T.SetValue(W.needBoxes.T, db.search.needT or 0)
+        W.needBoxes.H.SetValue(W.needBoxes.H, db.search.needH or 0)
+        W.needBoxes.D.SetValue(W.needBoxes.D, db.search.needD or 0)
     end
     -- Notiz und Titel sind während der Suche gesperrt (zeigen den Stand der laufenden Suche)
-    for _, e in ipairs({ noteBox, titleBox }) do
-        local value = searching and ((e == noteBox) and db.search.note or db.search.title) or nil
+    for _, e in ipairs({ W.noteBox, W.titleBox }) do
+        local value = searching and ((e == W.noteBox) and db.search.note or db.search.title) or nil
         if value and e:GetText() ~= value then
             e:SetText(value)
         end
@@ -2097,15 +2063,15 @@ local function RefreshControls()
         end
         e:SetAlpha(searching and 0.6 or 1)
     end
-    if startTime.SetEnabled then
-        startTime:SetEnabled(not searching)
+    if W.startTime.SetEnabled then
+        W.startTime:SetEnabled(not searching)
     end
-    startTime:SetAlpha(searching and 0.6 or 1)
-    for _, box in pairs(needBoxes) do
+    W.startTime:SetAlpha(searching and 0.6 or 1)
+    for _, box in pairs(W.needBoxes) do
         box.locked = searching and true or false
         box:SetAlpha(searching and 0.6 or 1)
     end
-    startBtn.label:SetText(searching and "Suche beenden" or "Suche starten")
+    W.startBtn.label:SetText(searching and "Suche beenden" or "Suche starten")
     -- Hervorgehoben: Umriss-Button, Start goldgerahmt, Beenden gedämpft rot
     local er, eg, eb = 1, 0.82, 0.30
     local br, bgc, bb = 0.19, 0.17, 0.09
@@ -2115,64 +2081,60 @@ local function RefreshControls()
         br, bgc, bb = 0.22, 0.11, 0.10
         tr, tg, tb = 1, 0.82, 0.76
     end
-    startBtn.bg:SetVertexColor(br, bgc, bb, 1)
-    startBtn.bottomBorder:SetVertexColor(er, eg, eb, 0)
-    startBtn.label:SetTextColor(tr, tg, tb)
-    for _, e in ipairs(startBtn.edges) do
+    W.startBtn.bg:SetVertexColor(br, bgc, bb, 1)
+    W.startBtn.bottomBorder:SetVertexColor(er, eg, eb, 0)
+    W.startBtn.label:SetTextColor(tr, tg, tb)
+    for _, e in ipairs(W.startBtn.edges) do
         e:SetVertexColor(er, eg, eb, 1)
     end
     -- Start erst aktiv, wenn alles Nötige gewählt ist (Beenden ist immer möglich)
     local missing = (not searching) and StartBlockReason() or nil
-    startBtn.missing = missing
+    W.startBtn.missing = missing
     if missing then
-        startBtn:Disable()
-        startBtn:SetAlpha(0.45)
+        W.startBtn:Disable()
+        W.startBtn:SetAlpha(0.45)
     else
-        startBtn:Enable()
-        startBtn:SetAlpha(1)
+        W.startBtn:Enable()
+        W.startBtn:SetAlpha(1)
     end
     local custom = category == "custom"
-    if showAllCheck then
-        showAllCheck:SetChecked(db and db.showAll and true or false)
+    if W.showAllCheck then
+        W.showAllCheck:SetChecked(db and db.showAll and true or false)
         if custom then
-            showAllCheck:Disable()
-            showAllCheck:SetAlpha(0.45)
+            W.showAllCheck:Disable()
+            W.showAllCheck:SetAlpha(0.45)
         else
-            showAllCheck:Enable()
-            showAllCheck:SetAlpha(1)
+            W.showAllCheck:Enable()
+            W.showAllCheck:SetAlpha(1)
         end
     end
-    if showAllLabel then
-        showAllLabel:SetAlpha(custom and 0.45 or 1)
+    if W.showAllLabel then
+        W.showAllLabel:SetAlpha(custom and 0.45 or 1)
     end
-    titleBox:SetShown(custom)
-    titleBox.hint:SetShown(custom)
-    if optFrame and bottomPanel then
+    W.titleBox:SetShown(custom)
+    W.titleBox.hint:SetShown(custom)
+    if W.optFrame and W.bottomPanel then
         local off = custom and TITLE_ROW_HEIGHT or 0
-        optFrame:ClearAllPoints()
-        optFrame:SetPoint("TOPLEFT", bottomPanel, "TOPLEFT", 0, -off)
-        optFrame:SetPoint("TOPRIGHT", bottomPanel, "TOPRIGHT", 0, -off)
-        bottomPanel:SetHeight(BOTTOM_BASE_HEIGHT + off)
+        W.optFrame:ClearAllPoints()
+        W.optFrame:SetPoint("TOPLEFT", W.bottomPanel, "TOPLEFT", 0, -off)
+        W.optFrame:SetPoint("TOPRIGHT", W.bottomPanel, "TOPRIGHT", 0, -off)
+        W.bottomPanel:SetHeight(BOTTOM_BASE_HEIGHT + off)
     end
-    titleBox.caption:SetShown(category == "custom")
+    W.titleBox.caption:SetShown(category == "custom")
+    UpdateChatButtons()
 end
 
 UpdateChatButtons = function()
     local left = ChatRemaining()
-    local function Style(b)
+    local function Style(b, idleText)
         if left > 0 then
             b.label:SetText(string.format("%d s", left))
             b:Disable()
             b.label:SetTextColor(0.45, 0.47, 0.43)
         else
-            b.label:SetText("Gildenchat")
+            b.label:SetText(idleText or "Gildenpost")
             b:Enable()
             b.label:SetTextColor(0.64, 0.67, 0.60)
-        end
-    end
-    for _, row in ipairs(grpRows) do
-        if row.chat and row.chat:IsShown() then
-            Style(row.chat)
         end
     end
     for _, sec in ipairs(miniSections) do
@@ -2180,16 +2142,25 @@ UpdateChatButtons = function()
             Style(sec.chat)
         end
     end
+    -- Großer Button unten neben "Suche starten": nur mit laufender Suche
+    if W.chatBtn then
+        Style(W.chatBtn)
+        if not (db and db.search) then
+            W.chatBtn:Disable()
+            W.chatBtn.label:SetText("Gildenpost")
+            W.chatBtn.label:SetTextColor(0.45, 0.47, 0.43)
+        end
+    end
 end
 
 RefreshPage = function()
-    if not rootFrame or not rootFrame:IsVisible() or refreshPending or not EnsureDB() then
+    if not W.rootFrame or not W.rootFrame:IsVisible() or refreshPending or not EnsureDB() then
         return
     end
     refreshPending = true
     local function Run()
         refreshPending = false
-        if not rootFrame:IsVisible() then
+        if not W.rootFrame:IsVisible() then
             return
         end
         RefreshControls()
@@ -2218,7 +2189,7 @@ local function OnStartClick()
     end
     local s = { cat = category }
     if category == "custom" then
-        local title = Clean(titleBox:GetText(), TITLE_CHARS)
+        local title = Clean(W.titleBox:GetText(), TITLE_CHARS)
         if title == "" then
             print("|cffa8b394Aeternum|r: Bitte zuerst einen Titel eingeben.")
             return
@@ -2233,9 +2204,9 @@ local function OnStartClick()
         end
         s.act, s.title, s.min, s.max = d.key, "", d.min, d.max
     end
-    s.note = Clean(noteBox:GetText(), NOTE_CHARS)
+    s.note = Clean(W.noteBox:GetText(), NOTE_CHARS)
     -- Startzeit (optional): Uhrzeit HH:MM, gilt heute bzw. morgen, falls sie schon vorbei ist
-    local tText = startTime:GetText() or ""
+    local tText = W.startTime:GetText() or ""
     s.startAt = 0
     if tText:match("%S") then
         local hh, mi = tText:match("^%s*(%d%d?)[:%.](%d%d)%s*$")
@@ -2252,7 +2223,7 @@ local function OnStartClick()
         end
         s.startAt = t
     end
-    s.needT, s.needH, s.needD = needBoxes.T.value, needBoxes.H.value, needBoxes.D.value
+    s.needT, s.needH, s.needD = W.needBoxes.T.value, W.needBoxes.H.value, W.needBoxes.D.value
     if IsAlone() then
         s.needT, s.needH, s.needD = 0, 0, 0
         if MyRoleString() == "" then
@@ -2265,7 +2236,7 @@ local function OnStartClick()
 end
 
 local function Build(parent)
-    rootFrame = parent
+    W.rootFrame = parent
     EnsureDB()
     -- Gespeicherte Auswahl (Kategorie, Dungeon, Schlachtzug) wiederherstellen
     if db then
@@ -2285,7 +2256,7 @@ local function Build(parent)
     -- Kategorie: ein großer Button rechts neben der Rollenauswahl, öffnet ein Auswahlmenü
     local catMain = MakeFlatButton(parent, "", 180, 36)
     catMain:SetPoint("TOPLEFT", parent, "TOPLEFT", 196, -2)
-    catMain.label:SetFontObject(GameFontNormalLarge)
+    catMain.label:SetFontObject(AeternumGameFontNormalLarge)
     catMain.label:ClearAllPoints()
     catMain.label:SetPoint("CENTER", catMain, "CENTER", -8, 0)
     catMain.arrow = catMain:CreateTexture(nil, "OVERLAY")
@@ -2293,7 +2264,7 @@ local function Build(parent)
     catMain.arrow:SetSize(16, 16)
     catMain.arrow:SetPoint("RIGHT", catMain, "RIGHT", -8, 0)
     ns:PixelSize(catMain.arrow)
-    catButtons.main = catMain
+    W.catButtons.main = catMain
 
     local catCatcher = CreateFrame("Button", nil, UIParent)
     catCatcher:SetAllPoints(UIParent)
@@ -2331,7 +2302,7 @@ local function Build(parent)
         hl:SetTexture(WHITE)
         hl:SetVertexColor(0.66, 0.70, 0.58, 0.22)
         hl:SetAllPoints(b)
-        b.fs = b:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+        b.fs = b:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
         b.fs:SetPoint("LEFT", b, "LEFT", 8, 0)
         b.fs:SetText(cat.label)
         b:SetScript("OnClick", function()
@@ -2423,14 +2394,14 @@ local function Build(parent)
     item.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
     item.check:SetSize(22, 22)
     item.check:SetPoint("LEFT", item, "LEFT", 0, 0)
-    item.fs = item:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    item.fs = item:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     item.fs:SetPoint("LEFT", item, "LEFT", 24, 0)
     item.fs:SetText("Alle Levelbereiche anzeigen")
     item:SetScript("OnClick", function()
         CloseActMenu()
         ToggleShowAll()
     end)
-    OpenActMenu = function()
+    W.OpenActMenu = function()
         item.check:SetShown(db and db.showAll and true or false)
         local x, y = GetCursorPosition()
         local scale = UIParent:GetEffectiveScale()
@@ -2500,7 +2471,7 @@ local function Build(parent)
         btn:SetScript("OnLeave", function()
             GameTooltip:Hide()
         end)
-        roleButtons[r] = btn
+        W.roleButtons[r] = btn
         prev = btn
     end
 
@@ -2510,7 +2481,7 @@ local function Build(parent)
 
     -- Unten: eigene Suche
     local bottom = MakePanel(body)
-    bottomPanel = bottom
+    W.bottomPanel = bottom
     bottom:SetPoint("BOTTOMLEFT", body, "BOTTOMLEFT", 0, 0)
     bottom:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0)
     bottom:SetHeight(BOTTOM_BASE_HEIGHT)
@@ -2522,26 +2493,26 @@ local function Build(parent)
     left:SetPoint("BOTTOMLEFT", bottom, "TOPLEFT", 0, 6)
     left:SetWidth(380)
 
-    showAllCheck = CreateFrame("CheckButton", "AeternumGroupFinderShowAllCheck", left, "UICheckButtonTemplate")
-    showAllCheck:SetSize(22, 22)
-    showAllCheck:SetPoint("TOPLEFT", left, "TOPLEFT", 8, -5)
-    showAllCheck:SetHitRectInsets(0, -80, 0, 0)
-    showAllCheck:SetChecked(db and db.showAll and true or false)
-    showAllCheck:SetScript("OnClick", ToggleShowAll)
-    showAllCheck:SetScript("OnEnter", function(self)
+    W.showAllCheck = CreateFrame("CheckButton", "AeternumGroupFinderShowAllCheck", left, "UICheckButtonTemplate")
+    W.showAllCheck:SetSize(22, 22)
+    W.showAllCheck:SetPoint("TOPLEFT", left, "TOPLEFT", 8, -5)
+    W.showAllCheck:SetHitRectInsets(0, -80, 0, 0)
+    W.showAllCheck:SetChecked(db and db.showAll and true or false)
+    W.showAllCheck:SetScript("OnClick", ToggleShowAll)
+    W.showAllCheck:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Alle Levelbereiche", 1, 0.82, 0)
         GameTooltip:AddLine("Zeigt auch Instanzen außerhalb deines eigenen Levelbereichs (ausgegraut).", 0.64, 0.67, 0.60, true)
         GameTooltip:Show()
     end)
-    showAllCheck:SetScript("OnLeave", function()
+    W.showAllCheck:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
 
-    showAllLabel = left:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    showAllLabel:SetPoint("LEFT", showAllCheck, "RIGHT", 2, 0)
-    showAllLabel:SetText("Alle Level")
-    showAllLabel:SetTextColor(0.87, 0.89, 0.83)
+    W.showAllLabel = left:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    W.showAllLabel:SetPoint("LEFT", W.showAllCheck, "RIGHT", 2, 0)
+    W.showAllLabel:SetText("Alle Level")
+    W.showAllLabel:SetTextColor(0.87, 0.89, 0.83)
 
     local actBarLine = left:CreateTexture(nil, "BORDER")
     actBarLine:SetTexture(WHITE)
@@ -2550,39 +2521,39 @@ local function Build(parent)
     actBarLine:SetPoint("TOPLEFT", left, "TOPLEFT", 6, -30)
     actBarLine:SetPoint("TOPRIGHT", left, "TOPRIGHT", -6, -30)
 
-    actScroll, actChild = MakeScroll(left, 34)
+    W.actScroll, W.actChild = MakeScroll(left, 34)
     -- Rechtsklick auch auf leerer Fläche der Liste
-    for _, f in ipairs({ left, actScroll, actChild }) do
+    for _, f in ipairs({ left, W.actScroll, W.actChild }) do
         f:EnableMouse(true)
         f:SetScript("OnMouseUp", function(_, button)
             if button == "RightButton" then
-                OpenActMenu()
+                W.OpenActMenu()
             end
         end)
     end
-    hintText = left:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-    hintText:SetPoint("TOPLEFT", left, "TOPLEFT", 12, -40)
-    hintText:SetWidth(340)
-    hintText:SetJustifyH("LEFT")
+    W.hintText = left:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
+    W.hintText:SetPoint("TOPLEFT", left, "TOPLEFT", 12, -40)
+    W.hintText:SetWidth(340)
+    W.hintText:SetJustifyH("LEFT")
 
     -- Rechts: Gruppen mit Anmeldungen
     local right = MakePanel(body)
     right:SetPoint("TOPLEFT", body, "TOPLEFT", 388, 0)
     right:SetPoint("BOTTOMRIGHT", bottom, "TOPRIGHT", 0, 6)
-    grpScroll, grpChild = MakeScroll(right)
-    appScroll, appChild = nil, grpChild
+    W.grpScroll, W.grpChild = MakeScroll(right)
+    W.appScroll, W.appChild = nil, W.grpChild
 
     -- Formular: eine Beschriftungsspalte links, Werte in einer Spalte daneben, feste Zeilen
     local LABEL_X, VALUE_X = 16, 96
-    local ROW0, ROW1, ROWS, ROW2 = -14, -44, -74, -106
+    local ROW0, ROW1, ROWS, ROW2 = -14, -44, -76, -108
     -- Alles Optionale hängt an diesem Anker; bei "Benutzerdefiniert" rutscht es unter die Titel-Zeile
     local opt = CreateFrame("Frame", nil, bottom)
     opt:SetPoint("TOPLEFT", bottom, "TOPLEFT", 0, 0)
     opt:SetPoint("TOPRIGHT", bottom, "TOPRIGHT", 0, 0)
     opt:SetHeight(1)
-    optFrame = opt
+    W.optFrame = opt
     local function RowLabel(text, y)
-        local fs = bottom:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        local fs = bottom:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         fs:SetPoint("LEFT", opt, "TOPLEFT", LABEL_X, y)
         fs:SetText(text)
         fs:SetTextColor(0.72, 0.77, 0.63)
@@ -2590,7 +2561,7 @@ local function Build(parent)
     end
 
     -- Überschrift für den ganzen Bereich
-    local optHead = bottom:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local optHead = bottom:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     optHead:SetPoint("LEFT", opt, "TOPLEFT", LABEL_X, ROW0)
     optHead:SetText("Optional")
     optHead:SetTextColor(0.72, 0.77, 0.63)
@@ -2604,17 +2575,17 @@ local function Build(parent)
 
     -- Zeile 1: Notiz
     RowLabel("Notiz", ROW1)
-    noteBox = MakeEdit(bottom, 290, false, NOTE_CHARS)
-    noteBox:SetPoint("LEFT", opt, "TOPLEFT", VALUE_X + 6, ROW1)
+    W.noteBox = MakeEdit(bottom, 290, false, NOTE_CHARS)
+    W.noteBox:SetPoint("LEFT", opt, "TOPLEFT", VALUE_X + 6, ROW1)
 
     -- Zeile 2: Startzeit
     RowLabel("Start", ROWS)
-    startTime = MakeCenterEdit(bottom, 46, false, 5)
-    startTime:SetPoint("LEFT", opt, "TOPLEFT", VALUE_X + 2, ROWS)
-    startTime:SetJustifyH("CENTER")
-    startTime:SetTextInsets(0, 0, 0, 0)
-    local startUnit = bottom:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    startUnit:SetPoint("LEFT", startTime, "RIGHT", 8, 0)
+    W.startTime = MakeCenterEdit(bottom, 46, false, 5)
+    W.startTime:SetPoint("LEFT", opt, "TOPLEFT", VALUE_X + 2, ROWS)
+    W.startTime:SetJustifyH("CENTER")
+    W.startTime:SetTextInsets(0, 0, 0, 0)
+    local startUnit = bottom:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
+    startUnit:SetPoint("LEFT", W.startTime, "RIGHT", 8, 0)
     startUnit:SetText("Uhr")
     local function StartTip(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -2623,8 +2594,8 @@ local function Build(parent)
         GameTooltip:AddLine("Gilt heute, bzw. morgen, falls die Uhrzeit schon vorbei ist.", 0.64, 0.67, 0.60, true)
         GameTooltip:Show()
     end
-    startTime:SetScript("OnEnter", StartTip)
-    startTime:SetScript("OnLeave", function()
+    W.startTime:SetScript("OnEnter", StartTip)
+    W.startTime:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
 
@@ -2672,26 +2643,26 @@ local function Build(parent)
         box:SetScript("OnLeave", function()
             GameTooltip:Hide()
         end)
-        needBoxes[role] = box
+        W.needBoxes[role] = box
         nextX = nextX + 24 + 6 + 44 + 24
     end
 
     -- Titel (nur bei "Benutzerdefiniert", Pflichtangabe): eigene Zeile über dem Optionalen
-    titleBox = MakeEdit(bottom, 290, false, TITLE_CHARS)
-    titleBox:SetPoint("LEFT", bottom, "TOPLEFT", VALUE_X + 6, -22)
-    titleBox.caption = bottom:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    titleBox.caption:SetPoint("LEFT", bottom, "TOPLEFT", LABEL_X, -22)
-    titleBox.caption:SetText("Titel")
-    titleBox.caption:SetTextColor(1, 0.82, 0.30)
-    titleBox.hint = bottom:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-    titleBox.hint:SetPoint("LEFT", titleBox, "RIGHT", 10, 0)
-    titleBox.hint:SetText("Pflichtangabe")
+    W.titleBox = MakeEdit(bottom, 290, false, TITLE_CHARS)
+    W.titleBox:SetPoint("LEFT", bottom, "TOPLEFT", VALUE_X + 6, -22)
+    W.titleBox.caption = bottom:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    W.titleBox.caption:SetPoint("LEFT", bottom, "TOPLEFT", LABEL_X, -22)
+    W.titleBox.caption:SetText("Titel")
+    ns.UI:SetActiveColor(W.titleBox.caption)
+    W.titleBox.hint = bottom:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
+    W.titleBox.hint:SetPoint("LEFT", W.titleBox, "RIGHT", 10, 0)
+    W.titleBox.hint:SetText("Pflichtangabe")
 
     -- Rechts: Start-Button mittig neben den Zeilen 1 und 2
-    startBtn = MakeFlatButton(bottom, "Suche starten", 160, 34)
-    startBtn:SetPoint("RIGHT", opt, "TOPRIGHT", -16, -64)
-    startBtn:SetScript("OnClick", OnStartClick)
-    startBtn:SetScript("OnEnter", function(self)
+    W.startBtn = MakeFlatButton(bottom, "Suche starten", 160, 34)
+    W.startBtn:SetPoint("RIGHT", opt, "TOPRIGHT", -16, -64)
+    W.startBtn:SetScript("OnClick", OnStartClick)
+    W.startBtn:SetScript("OnEnter", function(self)
         if self.missing then
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine("Noch nötig:", 1, 0.82, 0)
@@ -2701,32 +2672,55 @@ local function Build(parent)
             GameTooltip:Show()
         end
     end)
-    startBtn:SetScript("OnLeave", function()
+    W.startBtn:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
-    titleBox:HookScript("OnTextChanged", function()
+    W.titleBox:HookScript("OnTextChanged", function()
         RefreshControls()
     end)
-    startBtn.label:SetFontObject(GameFontNormalLarge)
-    startBtn.edges = {}
+    W.startBtn.label:SetFontObject(AeternumGameFontNormalLarge)
+    W.startBtn.edges = {}
     for _, e in ipairs({ { "TOPLEFT", "TOPRIGHT", true }, { "BOTTOMLEFT", "BOTTOMRIGHT", true },
         { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
-        local t = startBtn:CreateTexture(nil, "OVERLAY")
+        local t = W.startBtn:CreateTexture(nil, "OVERLAY")
         ns:PixelSize(t)
         t:SetTexture(WHITE)
-        t:SetPoint(e[1], startBtn, e[1], 0, 0)
-        t:SetPoint(e[2], startBtn, e[2], 0, 0)
+        t:SetPoint(e[1], W.startBtn, e[1], 0, 0)
+        t:SetPoint(e[2], W.startBtn, e[2], 0, 0)
         if e[3] then
             t:SetHeight(2)
         else
             t:SetWidth(2)
         end
-        startBtn.edges[#startBtn.edges + 1] = t
+        W.startBtn.edges[#W.startBtn.edges + 1] = t
     end
 
-    local info = bottom:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-    info:SetPoint("RIGHT", opt, "TOPRIGHT", -16, ROW2)
-    info:SetText("Nur Aeternum-Nutzer sehen die Suche; Gildenchat per Button.")
+    -- Gildenchat-Post (manuell, mit Sperre) links neben "Suche starten"
+    W.chatBtn = MakeFlatButton(bottom, "Gildenpost", 120, 28)
+    W.chatBtn:SetPoint("RIGHT", W.startBtn, "LEFT", -10, 0)
+    W.chatBtn.label:SetFontObject(AeternumGameFontNormal)
+    W.chatBtn:SetScript("OnClick", function()
+        if db and db.search then
+            PostToGuild(OwnName())
+            UpdateChatButtons()
+        end
+    end)
+    W.chatBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Suche im Gildenchat posten", 1, 0.82, 0)
+        GameTooltip:AddLine(string.format("Cooldown: %d Sekunden", CHAT_COOLDOWN), 0.64, 0.67, 0.60)
+        if not (db and db.search) then
+            GameTooltip:AddLine("Nur mit laufender Suche.", 0.80, 0.40, 0.40)
+        end
+        GameTooltip:Show()
+    end)
+    W.chatBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    local info = bottom:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
+    info:SetPoint("BOTTOMRIGHT", bottom, "BOTTOMRIGHT", -16, 10)
+    info:SetText("Nur Gildenmitglieder sehen die Suche.")
 
     if type(ns.RegisterUIReset) == "function" then
         ns:RegisterUIReset(function()
@@ -2760,16 +2754,16 @@ local function OnShow()
             Send(MSG .. "|Q")
         end
     end
-    if actScroll and actChild then
-        local w = actScroll:GetWidth()
+    if W.actScroll and W.actChild then
+        local w = W.actScroll:GetWidth()
         if w and w > 10 then
-            actChild:SetWidth(w)
+            W.actChild:SetWidth(w)
         end
     end
-    if grpScroll and grpChild then
-        local w = grpScroll:GetWidth()
+    if W.grpScroll and W.grpChild then
+        local w = W.grpScroll:GetWidth()
         if w and w > 10 then
-            grpChild:SetWidth(w)
+            W.grpChild:SetWidth(w)
         end
     end
     RefreshPage()
@@ -2822,6 +2816,33 @@ local function Cleanup()
     return changed
 end
 
+local loggedIn, sinceLogin = false, 0
+
+-- Gespeicherte Suche wiederherstellen und Gruppen/Anmeldungen neu abfragen
+local function RestoreAfterLogin()
+    chatReadyAt = tonumber(db.chatReadyAt) or 0
+    if db.search then
+        if db.search.solo then
+            players[OwnName()] = BuildOwnPlayer()
+        else
+            groups[OwnName()] = BuildOwnGroup()
+        end
+        miniDismissed = false
+    end
+    UpdateMini()
+    RefreshPage()
+end
+
+local function QueryAfterLogin()
+    Send(MSG .. "|Q")
+    if db.search then
+        SendGroup()
+    end
+    for leader in pairs(db.applied) do
+        SendApplication(leader)
+    end
+end
+
 local function OnTick()
     if not ns.initialized then
         return
@@ -2830,6 +2851,7 @@ local function OnTick()
     if not EnsureDB() then
         return
     end
+    db.lastSeen = Now() -- letztes Lebenszeichen für die 10-Minuten-Regel beim nächsten Login
     local changed = false
     if tick % 30 == 0 then
         changed = Cleanup()
@@ -2858,7 +2880,7 @@ local function OnTick()
     local rem = ChatRemaining()
     if rem > 0 or lastChatRemaining > 0 then
         lastChatRemaining = rem
-        if (rootFrame and rootFrame:IsVisible()) or (mini and mini:IsShown()) then
+        if (W.rootFrame and W.rootFrame:IsVisible()) or (mini and mini:IsShown()) then
             UpdateChatButtons()
         end
     end

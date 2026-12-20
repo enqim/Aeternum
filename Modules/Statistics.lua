@@ -6,7 +6,7 @@ local MAX_LEVEL = 60
 local ROW_H = 20
 local LABEL_PAD = 8
 local MENU_W = 184
-local MENU_BTN_H = 46
+local MENU_BTN_H = 44
 local MAX_VIEW_W = 640
 
 -- Ansichten links im Menü (col = Nummer der Spalte in cols)
@@ -31,7 +31,7 @@ local lastKey
 local function NewColumn(parent, title)
     local col = { rows = {} }
     col.frame = CreateFrame("Frame", nil, parent)
-    col.title = col.frame:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    col.title = col.frame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     col.title:SetPoint("TOPLEFT", col.frame, "TOPLEFT", 0, 0)
     col.title:SetText(title)
     col.title:SetTextColor(0.93, 0.94, 0.89)
@@ -50,12 +50,12 @@ local function GetRow(col, index)
         return row
     end
     row = {}
-    row.label = col.frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.label = col.frame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.label:SetJustifyH("LEFT")
     row.label:SetWordWrap(false)
     row.bar = col.frame:CreateTexture(nil, "ARTWORK")
     row.bar:SetTexture("Interface\\Buttons\\WHITE8x8")
-    row.value = col.frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.value = col.frame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.value:SetJustifyH("RIGHT")
     row.value:SetWordWrap(false)
     col.rows[index] = row
@@ -99,7 +99,7 @@ end
 -- Breite der längsten Bezeichnung einer Spalte
 local measureFs
 local function SetLabelWidth(col, labels)
-    measureFs = measureFs or rootFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    measureFs = measureFs or rootFrame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     measureFs:Hide()
     local widest = 60
     for _, text in ipairs(labels) do
@@ -375,7 +375,7 @@ local function Refresh(force)
         memberCount > 0 and (memberCount - withDiscord) / memberCount or 0, nil, nil, nil, colW, 40)
     HideRowsFrom(dc, 3)
 
-    -- Stufen (Charaktere je Bereich, nur Charaktere mit bekannter Stufe)
+    -- Dritte Reihe: Stufen (Charaktere je Bereich, nur Charaktere mit bekannter Stufe)
     local bandCount, maxBand = {}, 0
     for _, name in ipairs(roster.names) do
         local level = roster.level[name]
@@ -437,7 +437,7 @@ end
 local function Build(parent)
     rootFrame = parent
 
-    -- Menü links: eine Ansicht je Statistikbereich
+    -- Menü links: eine Ansicht je Statistikbereich (wie im Terminplaner)
     local m = CreateFrame("Frame", nil, parent)
     m:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
     m:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
@@ -450,19 +450,19 @@ local function Build(parent)
         local b = ns.UI.CreateButton(m, "", MENU_W, MENU_BTN_H)
         b:SetPoint("TOPLEFT", m, "TOPLEFT", 0, -(i - 1) * (MENU_BTN_H + 4))
         b.icon = b:CreateTexture(nil, "ARTWORK", nil, 2)
-        b.icon:SetSize(28, 28)
+        b.icon:SetSize(30, 30)
         b.icon:SetPoint("LEFT", b, "LEFT", 14, 0)
         if item.bg then
-            -- Gildenemblem (transparent) auf dunklem Logo-Hintergrund
+            -- Gildenemblem (transparent) auf dunklem Logo-Hintergrund, wie im Terminplaner
             b.icon:SetTexture("Interface\\Buttons\\WHITE8x8")
             b.icon:SetVertexColor(item.bg[1], item.bg[2], item.bg[3], 1)
             b.emb = b:CreateTexture(nil, "ARTWORK", nil, 2)
             b.emb:SetTexture(item.icon)
-            b.emb:SetSize(24, 24)
+            b.emb:SetSize(26, 26)
             b.emb:SetPoint("CENTER", b.icon, "CENTER", 0, 0)
             b.embGlow = b:CreateTexture(nil, "ARTWORK", nil, 3)
             b.embGlow:SetTexture(item.icon)
-            b.embGlow:SetSize(24, 24)
+            b.embGlow:SetSize(26, 26)
             b.embGlow:SetPoint("CENTER", b.icon, "CENTER", 0, 0)
             b.embGlow:SetBlendMode("ADD")
         else
@@ -473,9 +473,9 @@ local function Build(parent)
         -- goldener Rahmen über dem Icon, deckt die Ecken ab
         b.frame = b:CreateTexture(nil, "ARTWORK", nil, 3)
         b.frame:SetTexture("Interface\\AddOns\\Aeternum\\Media\\icon_frame.tga")
-        b.frame:SetSize(34, 34)
+        b.frame:SetSize(36, 36)
         b.frame:SetPoint("CENTER", b.icon, "CENTER", 0, 0)
-        b.label:SetFontObject("GameFontNormal")
+        b.label:SetFontObject("AeternumGameFontNormal")
         b.label:ClearAllPoints()
         b.label:SetPoint("LEFT", b.icon, "RIGHT", 14, 0)
         b.label:SetText(item.text)
