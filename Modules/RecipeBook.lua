@@ -1958,10 +1958,10 @@ local function GetRow(index)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         if IsOwnCurator() then
             GameTooltip:AddLine("Vorschlag ablehnen", 1, 0.82, 0)
-            GameTooltip:AddLine("Entfernt den Vorschlag gildenweit von der Wunschliste.", 0.85, 0.85, 0.80, true)
+            GameTooltip:AddLine("Entfernt den Vorschlag gildenweit von der Wunschliste.", 1, 1, 1, true)
         else
             GameTooltip:AddLine("Vorschlag zurückziehen", 1, 0.82, 0)
-            GameTooltip:AddLine("Entfernt deinen eigenen Vorschlag wieder von der Wunschliste.", 0.85, 0.85, 0.80, true)
+            GameTooltip:AddLine("Entfernt deinen eigenen Vorschlag wieder von der Wunschliste.", 1, 1, 1, true)
         end
         GameTooltip:Show()
     end)
@@ -1981,7 +1981,7 @@ local function GetRow(index)
     row.approveBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Freigeben", 1, 0.82, 0)
-        GameTooltip:AddLine("Übernimmt dieses Rezept gildenweit in das kuratierte Rezeptbuch.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Übernimmt dieses Rezept gildenweit in das kuratierte Rezeptbuch.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     row.approveBtn:SetScript("OnLeave", function()
@@ -2014,7 +2014,7 @@ local function GetRow(index)
     row.removeBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Zusatzrezept entfernen", 1, 0.82, 0)
-        GameTooltip:AddLine("Entfernt dieses freigegebene Zusatzrezept gildenweit aus dem Rezeptbuch.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Entfernt dieses freigegebene Zusatzrezept gildenweit aus dem Rezeptbuch.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     row.removeBtn:SetScript("OnLeave", function()
@@ -2562,6 +2562,170 @@ local function SubmitWishlistLink(text)
 end
 
 -- Shift+Klick auf Rezepte fügt den Link ins aktive Linkfeld ein
+-- ---------------------------------------------------------------------------
+-- Berufefenster abgleichen
+--
+-- Liest die Rezepte des gerade geöffneten eigenen Berufefensters (Handwerk bzw. Verzauberkunst) und
+-- aktiviert nur die, die mit einem fest hinterlegten Rezept (lua\Recipes.lua) übereinstimmen.
+-- Es wird nichts neu angelegt und nichts auf die Wunschliste gesetzt. Zugeordnet wird ausschließlich
+-- über die ID des Rezeptlinks (Spell-ID) bzw. bei Gegenstands-Rezepten über die ID des hergestellten Gegenstands.
+
+function C.LinkId(link, wanted)
+    if type(link) ~= "string" then
+        return nil
+    end
+    local linkType, idText = link:match("|H(%a+):(%d+)")
+    local id = tonumber(idText)
+    if not id or id < 1 then
+        return nil
+    end
+    if wanted == "spell" and (linkType == "enchant" or linkType == "spell") then
+        return id
+    end
+    if wanted == "item" and linkType == "item" then
+        return id
+    end
+    return nil
+end
+
+function C.WindowShown(frame)
+    return type(frame) == "table" and type(frame.IsShown) == "function" and frame:IsShown() and true or false
+end
+
+C.OTHER_WINDOW = "Das Fenster zeigt die Berufe eines anderen Spielers. Öffne dein eigenes Berufefenster."
+C.NOT_READABLE = "Das Berufefenster lässt sich in diesem Client nicht auslesen."
+
+-- Liefert eine Liste { Rezeptlink, Gegenstandslink } je Rezept des offenen Fensters, oder nil und einen Grund
+function C.ReadProfessionWindow()
+    local list = {}
+    if C.WindowShown(TradeSkillFrame) and type(GetNumTradeSkills) == "function" then
+        if type(IsTradeSkillLinked) == "function" and IsTradeSkillLinked() then
+            return nil, C.OTHER_WINDOW
+        end
+        if type(C_TradeSkillUI) == "table" and type(C_TradeSkillUI.IsTradeSkillGuild) == "function" and C_TradeSkillUI.IsTradeSkillGuild() then
+            return nil, C.OTHER_WINDOW
+        end
+        if type(GetTradeSkillRecipeLink) ~= "function" then
+            return nil, C.NOT_READABLE
+        end
+        -- eingeklappte Kategorien kurz aufklappen, danach wieder einklappen
+        local collapsed = {}
+        for i = 1, GetNumTradeSkills() do
+            local name, kind, _, isExpanded = GetTradeSkillInfo(i)
+            if kind == "header" and not isExpanded then
+                collapsed[name] = true
+            end
+        end
+        if next(collapsed) and type(ExpandTradeSkillSubClass) == "function" then
+            pcall(ExpandTradeSkillSubClass, 0)
+        end
+        for i = 1, GetNumTradeSkills() do
+            local _, kind = GetTradeSkillInfo(i)
+            if kind ~= "header" then
+                local itemLink = type(GetTradeSkillItemLink) == "function" and GetTradeSkillItemLink(i) or nil
+                list[#list + 1] = { GetTradeSkillRecipeLink(i), itemLink }
+            end
+        end
+        if next(collapsed) and type(CollapseTradeSkillSubClass) == "function" then
+            for i = GetNumTradeSkills(), 1, -1 do
+                local name, kind = GetTradeSkillInfo(i)
+                if kind == "header" and collapsed[name] then
+                    pcall(CollapseTradeSkillSubClass, i)
+                end
+            end
+        end
+        return list
+    end
+    if C.WindowShown(CraftFrame) and type(GetNumCrafts) == "function" then
+        if type(GetCraftItemLink) ~= "function" then
+            return nil, C.NOT_READABLE
+        end
+        local collapsed = {}
+        for i = 1, GetNumCrafts() do
+            local name, _, kind, _, isExpanded = GetCraftInfo(i)
+            if kind == "header" and not isExpanded then
+                collapsed[name] = true
+            end
+        end
+        if next(collapsed) and type(ExpandCraftSkillLine) == "function" then
+            pcall(ExpandCraftSkillLine, 0)
+        end
+        for i = 1, GetNumCrafts() do
+            local _, _, kind = GetCraftInfo(i)
+            if kind ~= "header" then
+                list[#list + 1] = { GetCraftItemLink(i), nil }
+            end
+        end
+        if next(collapsed) and type(CollapseCraftSkillLine) == "function" then
+            for i = GetNumCrafts(), 1, -1 do
+                local name, _, kind = GetCraftInfo(i)
+                if kind == "header" and collapsed[name] then
+                    pcall(CollapseCraftSkillLine, i)
+                end
+            end
+        end
+        return list
+    end
+    return nil, "Öffne zuerst dein Berufefenster (Beruf anklicken), dann nochmal abgleichen."
+end
+
+function RB:SyncFromWindow()
+    local entries, reason = C.ReadProfessionWindow()
+    if not entries then
+        Msg(reason)
+        return false
+    end
+    if #entries == 0 then
+        Msg("Im Berufefenster sind keine Rezepte zu sehen (Filter oder Suche aktiv?).")
+        return false
+    end
+    local ids, seen = {}, {}
+    local firstCat, mixed
+    for _, e in ipairs(entries) do
+        local spellId = C.LinkId(e[1], "spell")
+        local itemId = C.LinkId(e[2], "item")
+        local hit, cat
+        local c1 = spellId and CategoryOf(spellId)
+        if c1 and ns.Recipes[c1][spellId].kind == "spell" then
+            hit, cat = spellId, c1
+        elseif itemId then
+            local c2 = CategoryOf(itemId)
+            if c2 and ns.Recipes[c2][itemId].kind == "item" then
+                hit, cat = itemId, c2
+            end
+        end
+        if hit and not seen[hit] then
+            seen[hit] = true
+            ids[#ids + 1] = hit
+            if firstCat and firstCat ~= cat then
+                mixed = true
+            end
+            firstCat = firstCat or cat
+        end
+    end
+    if #ids == 0 then
+        Msg("Keines der Rezepte im Berufefenster steht im Rezeptbuch.")
+        return false
+    end
+    local fresh = 0
+    for _, id in ipairs(ids) do
+        if RB:CanMark(id) and not RB:IsKnownByMe(id) then
+            fresh = fresh + 1
+        end
+    end
+    RB:SetKnownMany(ids, true)
+    Msg(string.format("Berufefenster abgeglichen: %d von %d Rezepten stehen im Rezeptbuch, %d neu für dich aktiviert.", #ids, #entries, fresh))
+    if #entries > #ids then
+        Msg("Rezepte, die nicht im Rezeptbuch stehen, wurden nicht übernommen (einzeln über den Rezeptlink vorschlagen). Durch Filter oder Suche im Berufefenster ausgeblendete Rezepte werden nicht erkannt.")
+    end
+    WarnTooMany()
+    if firstCat and not mixed then
+        ShowMineOf(firstCat)
+    end
+    RefreshList()
+    return true
+end
+
 local function InstallLinkHook()
     if type(hooksecurefunc) ~= "function" then
         return
@@ -2678,7 +2842,10 @@ local function Build(parent)
     end)
     manageBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Verwalten", 1, 0.82, 0)
         GameTooltip:AddLine("Handwerker können hier ihre Rezepte aktivieren, die andere Spieler sehen sollen.", 1, 1, 1, true)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Rezepte lassen sich einzeln anhaken, per Rezeptlink aktivieren oder mit \"Berufefenster abgleichen\" alle auf einmal aktivieren.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     manageBtn:SetScript("OnLeave", function()
@@ -2831,18 +2998,44 @@ local function Build(parent)
         end
     end
     addBtn:SetScript("OnClick", SubmitLink)
+    addBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Auf Wunschliste", 1, 0.82, 0)
+        GameTooltip:AddLine("Prüft den Rezeptlink im Feld. Steht das Rezept schon im Rezeptbuch, wird es für dich aktiviert. Sonst kommt es auf die Wunschliste, wo Gildenmeister, Offiziere, Raid-Leads und Gildenbanker es freigeben können.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    addBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
     linkBox:SetScript("OnEnterPressed", SubmitLink)
     linkBox:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Rezeptlink prüfen / vorschlagen", 1, 0.82, 0)
-        GameTooltip:AddLine("Feld anklicken, dann mit Shift auf ein Rezept klicken (Berufefenster oder Chat). Steht es schon im Rezeptbuch, wird es für dich aktiviert; sonst landet es auf der Wunschliste.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Feld anklicken, dann mit Shift auf ein Rezept klicken (Berufefenster oder Chat). Steht es schon im Rezeptbuch, wird es für dich aktiviert; sonst landet es auf der Wunschliste.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     linkBox:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
+    local syncBtn = MakeFlatButton(addBar, "Berufefenster abgleichen", 168)
+    StyleAction(syncBtn)
+    syncBtn:SetPoint("LEFT", addBtn, "RIGHT", 6, 0)
+    syncBtn:SetScript("OnClick", function()
+        RB:SyncFromWindow()
+    end)
+    syncBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Berufefenster abgleichen", 1, 0.82, 0)
+        GameTooltip:AddLine("Aktiviert alle Rezepte deines geöffneten Berufefensters, die bereits im Rezeptbuch stehen. So musst du sie nicht einzeln anhaken.", 1, 1, 1, true)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Dein eigenes Berufefenster muss dazu geöffnet sein. Es wird nichts importiert und nichts zum Rezeptbuch hinzugefügt.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    syncBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
     local addHint = addBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
-    addHint:SetPoint("LEFT", addBtn, "RIGHT", 12, 0)
+    addHint:SetPoint("LEFT", syncBtn, "RIGHT", 12, 0)
     addHint:SetPoint("RIGHT", addBar, "RIGHT", -4, 0)
     addHint:SetJustifyH("LEFT")
     addHint:SetWordWrap(false)
@@ -2903,7 +3096,7 @@ local function Build(parent)
     wishLinkBox:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Rezept für die Wunschliste vorschlagen", 1, 0.82, 0)
-        GameTooltip:AddLine("Beruf auswählen, Feld anklicken und mit Shift auf ein einzelnes Rezept klicken (Chat, Berufefenster oder Auktionshaus). Jeder Gildi kann fehlende Rezepte vorschlagen.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Beruf auswählen, Feld anklicken und mit Shift auf ein einzelnes Rezept klicken (Chat, Berufefenster oder Auktionshaus). Jeder Gildi kann fehlende Rezepte vorschlagen.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     wishLinkBox:SetScript("OnLeave", function()
