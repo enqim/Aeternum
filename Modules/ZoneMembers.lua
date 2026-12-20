@@ -8,7 +8,7 @@ ns.ZoneMembers = ns.ZoneMembers or {}
 local ZM = ns.ZoneMembers
 
 local FRAME_NAME = "AeternumZoneFrame"
-local WIDTH, ROW_H, MAX_ROWS = 225, 22, 16
+local WIDTH, ROW_H, MAX_ROWS = 225, 22, 15
 local FONT = "Fonts\\ARIALN.TTF"
 local ROLE_TEXTURE = "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES"
 local ROLE_PIXELS = { T = { 0, 19, 22, 41 }, H = { 20, 39, 1, 20 }, D = { 20, 39, 22, 41 } }
@@ -18,6 +18,8 @@ local ICON = 16
 local frame, rows, emptyText, titleText
 local list = {}
 local offset = 0
+local scrollBar
+local settingBar = false
 local queued = false
 local autoHiding = false
 local collapseBtn
@@ -129,6 +131,9 @@ local function Render()
             rows[i]:Hide()
         end
         emptyText:Hide()
+        if scrollBar then
+            scrollBar:Hide()
+        end
         titleText:SetText("Gildies der Zone (" .. #list .. ")")
         frame:SetHeight(42)
         return
@@ -137,6 +142,18 @@ local function Render()
     local maxOffset = math.max(0, total - MAX_ROWS)
     if offset > maxOffset then
         offset = maxOffset
+    end
+    -- Scrollleiste nur, wenn mehr Einträge da sind als Zeilen
+    if scrollBar then
+        if maxOffset > 0 and not folded then
+            settingBar = true
+            scrollBar:SetMinMaxValues(0, maxOffset)
+            scrollBar:SetValue(offset)
+            settingBar = false
+            scrollBar:Show()
+        else
+            scrollBar:Hide()
+        end
     end
     local maxIcons = 0
     for _, e in ipairs(list) do
@@ -353,7 +370,7 @@ local function Build()
         local r = CreateFrame("Button", nil, frame)
         r:SetHeight(ROW_H)
         r:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -42 - (i - 1) * ROW_H)
-        r:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -42 - (i - 1) * ROW_H)
+        r:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -12, -42 - (i - 1) * ROW_H)
         r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         local hl = r:CreateTexture(nil, "HIGHLIGHT")
         hl:SetAllPoints(r)
@@ -386,6 +403,34 @@ local function Build()
         end)
         rows[i] = r
     end
+
+    -- schmale Scrollleiste rechts, nur sichtbar bei mehr als MAX_ROWS Einträgen
+    scrollBar = CreateFrame("Slider", nil, frame)
+    scrollBar:SetOrientation("VERTICAL")
+    scrollBar:SetWidth(6)
+    scrollBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -3, -42)
+    scrollBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -3, 10)
+    scrollBar:SetMinMaxValues(0, 1)
+    scrollBar:SetValueStep(1)
+    scrollBar:SetObeyStepOnDrag(true)
+    local track = scrollBar:CreateTexture(nil, "BACKGROUND")
+    track:SetAllPoints(scrollBar)
+    track:SetColorTexture(1, 1, 1, 0.06)
+    scrollBar:SetThumbTexture("Interface\\Buttons\\WHITE8x8")
+    local thumb = scrollBar:GetThumbTexture()
+    thumb:SetVertexColor(0.55, 0.55, 0.60, 0.9)
+    thumb:SetSize(6, 28)
+    scrollBar:SetScript("OnValueChanged", function(_, value)
+        if settingBar then
+            return
+        end
+        local v = math.floor((value or 0) + 0.5)
+        if v ~= offset then
+            offset = v
+            Render()
+        end
+    end)
+    scrollBar:Hide()
 
     frame:SetScript("OnMouseWheel", function(_, delta)
         offset = math.max(0, offset - delta)
