@@ -12,6 +12,7 @@ lua\Roster.lua
 lua\Sync.lua
 lua\Professions.lua
 lua\VersionCheck.lua
+lua\Nameplates.lua
 Data.lua
 Blizzdata.lua
 DiscordImport.lua
@@ -28,9 +29,12 @@ UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
 Modules\Feedback.lua
+Modules\ZoneMembers.lua
 Modules\Crafters.lua
 Modules\BiS.lua
 Modules\GroupFinder.lua
+Modules\Planner_Core.lua
+Modules\Planner_UI.lua
 Modules\RecipeBook.lua
 Modules\Members.lua
 Modules\Statistics.lua

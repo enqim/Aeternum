@@ -2,7 +2,7 @@ local _, ns = ...
 
 -- Support: Gespräche zwischen Gildenmitgliedern und der Gildenleitung (wie ein Postfach).
 -- Jeder kann eine Nachricht schreiben und wählen, wer sie lesen darf (alle Berechtigten oder ein einzelner
--- Gildenrang). Lesen und antworten können der Verfasser sowie die gewählten Ränge.
+-- Gildenrang). Lesen und antworten können der Verfasser sowie die gewählten Ränge; der Gildenmeister sieht alle Gespräche.
 
 local MODULE_ID = "feedback"
 local MSG = "FB"
@@ -30,7 +30,7 @@ local SEND_COOLDOWN = 30
 local REPLY_COOLDOWN = 5
 local ROW_H = 44
 local ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
-local INFO_TEXT = "Du hast einen Wunsch, ein Problem oder Kritik zum Addon oder zur Gilde? Schreib es uns hier. Du entscheidest selbst, wer es lesen darf: alle Berechtigten (Gildenmeister, Offiziere, Raid-Lead, Gildenbanker) oder nur ein einzelner Rang.\n|cffe8665aWirklich Vertrauliches schick uns lieber per Ingame-Post, Flüstern oder Discord.|r"
+local INFO_TEXT = "Du hast einen Wunsch, ein Problem oder Kritik zum Addon oder zur Gilde? Schreib es uns hier. Du entscheidest selbst, wer es lesen darf: alle Berechtigten (Gildenmeister, Offiziere, Raid-Lead, Gildenbanker) oder nur ein einzelner Rang. Der Gildenmeister kann immer mitlesen.\n|cffe8665aWirklich Vertrauliches schick uns lieber per Ingame-Post, Flüstern oder Discord.|r"
 
 ns.Feedback = ns.Feedback or {}
 local FB = ns.Feedback
@@ -69,10 +69,34 @@ local function IsAuthorized(name)
     return index == 0 or (rank ~= nil and RECIPIENT_RANKS[rank] == true)
 end
 
--- Gehört dieser Spieler zur gewählten Empfängergruppe? Testleiter zählen immer dazu.
+-- Gildenmeister (Rang 0); Testleiter zählen mit
+local function IsGuildMaster(name)
+    if type(name) ~= "string" or name == "" then
+        return false
+    end
+    if type(ns.TestLeaders) == "table" and ns.TestLeaders[name] then
+        return true
+    end
+    local s = ns:GetRoster(30)
+    return s and s.loaded and s.rankIndex[name] == 0 or false
+end
+
+-- Kurzname der Empfängergruppe ("Nur Offiziere" -> "Offiziere")
+local function TargetShort(to)
+    local tg = TARGET_BY_KEY[to or "A"]
+    if not tg then
+        return "?"
+    end
+    return tg.rank and (tg.label:gsub("^Nur ", "")) or "Alle Berechtigten"
+end
+
+-- Gehört dieser Spieler zur gewählten Empfängergruppe? Der Gildenmeister sieht alle Gespräche, Testleiter ebenso.
 local function CanSee(name, to)
     if not IsAuthorized(name) then
         return false
+    end
+    if IsGuildMaster(name) then
+        return TARGET_BY_KEY[to or "A"] ~= nil
     end
     local tg = TARGET_BY_KEY[to or "A"]
     if not tg then
@@ -681,15 +705,12 @@ local function BuildCompose()
     head.logo:SetSize(24, 24)
     head.logo:SetPoint("LEFT", head, "LEFT", 8, 0)
     head.logo:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Logo.tga")
-    head.name = head:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    head.name = head:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     head.name:SetPoint("LEFT", head.logo, "RIGHT", 8, 0)
     head.name:SetText("Aeternum")
-    local fontPath = head.name:GetFont()
-    if fontPath then
-        head.name:SetFont(fontPath, 16, "OUTLINE")
-    end
+    ns:SetScaledFont(head.name, 16, "OUTLINE")
     head.name:SetTextColor(0.93, 0.94, 0.89)
-    head.guild = head:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    head.guild = head:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     head.guild:SetPoint("BOTTOMLEFT", head.name, "BOTTOMRIGHT", 5, 1)
     head.guild:SetText("– " .. (ns.GUILD_NAME or ""))
     head.guild:SetTextColor(0.66, 0.70, 0.58)
@@ -698,19 +719,19 @@ local function BuildCompose()
     head:SetScript("OnDragStart", function() f:StartMoving() end)
     head:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
 
-    local heading = f:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    local heading = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     heading:SetPoint("TOP", f, "TOP", 0, -52)
     heading:SetText("Support")
     ns.UI:SetActiveColor(heading)
 
-    local sub = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local sub = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     sub:SetWidth(400)
     sub:SetWordWrap(false)
     sub:SetPoint("TOP", heading, "BOTTOM", 0, -4)
     sub:SetTextColor(0.75, 0.78, 0.70)
     sub:SetText("Sag uns, was dir auf dem Herzen liegt")
 
-    local tl = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local tl = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     tl:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -100)
     tl:SetTextColor(0.72, 0.77, 0.63)
     tl:SetText("Titel")
@@ -720,7 +741,7 @@ local function BuildCompose()
     f.title:SetPoint("TOPLEFT", tl, "BOTTOMLEFT", 6, -4)
     f.title:SetMaxLetters(MAX_TITLE)
 
-    local ml = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local ml = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     ml:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -158)
     ml:SetTextColor(0.72, 0.77, 0.63)
     ml:SetText("Nachricht")
@@ -735,7 +756,7 @@ local function BuildCompose()
     f.body = CreateFrame("EditBox", nil, sf)
     f.body:SetMultiLine(true)
     f.body:SetAutoFocus(false)
-    f.body:SetFontObject(ChatFontNormal or GameFontHighlight)
+    f.body:SetFontObject(ChatFontNormal or AeternumGameFontHighlight)
     f.body:SetWidth(368)
     f.body:SetHeight(100)
     f.body:SetMaxLetters(MAX_TEXT)
@@ -758,7 +779,7 @@ local function BuildCompose()
     f.title:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     f.title:SetScript("OnEnterPressed", function() f.body:SetFocus() end)
 
-    local rl = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local rl = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     rl:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -302)
     rl:SetTextColor(0.72, 0.77, 0.63)
     rl:SetText("Lesen dürfen")
@@ -775,7 +796,7 @@ local function BuildCompose()
     end, true)
     f.drop:SetPoint("LEFT", rl, "RIGHT", 14, 0)
 
-    local hint = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local hint = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     hint:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -338)
     hint:SetWidth(400)
     hint:SetJustifyH("LEFT")
@@ -784,7 +805,7 @@ local function BuildCompose()
     hint:SetText("Wirklich Vertrauliches schick uns lieber per Ingame-Post, Flüstern oder Discord.")
 
     f.hint = hint
-    f.err = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    f.err = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     f.err:SetPoint("BOTTOM", f, "BOTTOM", 0, 54)
     f.err:SetTextColor(0.90, 0.45, 0.40)
     local clear = function() f.err:SetText("") end
@@ -882,7 +903,7 @@ local function Build(parent)
     ui.newBtn = ns.UI.CreateButton(parent, "Ticket erstellen", 160, 26)
     ui.newBtn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -2)
     ui.newBtn:SetScript("OnClick", function() FB.OpenCompose() end)
-    local infoText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local infoText = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     infoText:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -2)
     infoText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -172, -2)
     infoText:SetJustifyH("LEFT")
@@ -913,7 +934,7 @@ local function Build(parent)
         end
     end)
 
-    ui.empty = listPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    ui.empty = listPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     ui.empty:SetPoint("CENTER", listPanel, "CENTER", -10, 0)
     ui.empty:SetText("Keine Nachrichten.")
 
@@ -926,13 +947,13 @@ local function Build(parent)
     end
     ns.UI:RegisterBackdrop(detail, 0.11, 0.14, 0.13)
 
-    ui.dTitle = detail:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    ui.dTitle = detail:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     ui.dTitle:SetPoint("TOPLEFT", detail, "TOPLEFT", 14, -14)
     ui.dTitle:SetPoint("TOPRIGHT", detail, "TOPRIGHT", -14, -14)
     ui.dTitle:SetJustifyH("LEFT")
     ui.dTitle:SetWordWrap(false)
     ns.UI:SetActiveColor(ui.dTitle)
-    ui.dMeta = detail:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    ui.dMeta = detail:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     ui.dMeta:SetPoint("TOPLEFT", ui.dTitle, "BOTTOMLEFT", 0, -4)
     ui.dMeta:SetTextColor(0.66, 0.70, 0.58)
     ui.line = detail:CreateTexture(nil, "ARTWORK")
@@ -948,7 +969,7 @@ local function Build(parent)
     local bodyChild = CreateFrame("Frame", nil, ui.bodyScroll)
     bodyChild:SetSize(300, 1)
     ui.bodyScroll:SetScrollChild(bodyChild)
-    ui.dBody = bodyChild:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    ui.dBody = bodyChild:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     ui.dBody:SetPoint("TOPLEFT", bodyChild, "TOPLEFT", 2, 0)
     ui.dBody:SetJustifyH("LEFT")
     ui.dBody:SetJustifyV("TOP")
@@ -962,7 +983,7 @@ local function Build(parent)
     end)
     ui.bodyChild = bodyChild
 
-    ui.dEmpty = detail:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    ui.dEmpty = detail:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     ui.dEmpty:SetPoint("CENTER", detail, "CENTER", 0, 0)
     ui.dEmpty:SetText("Nachricht auswählen.")
 
@@ -1021,12 +1042,12 @@ local function Build(parent)
         r.dot:SetTexture(WHITE)
         r.dot:SetSize(6, 6)
         r.dot:SetPoint("LEFT", r, "LEFT", 6, 0)
-        r.title = r:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        r.title = r:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         r.title:SetPoint("TOPLEFT", r, "TOPLEFT", 18, -6)
         r.title:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -6)
         r.title:SetJustifyH("LEFT")
         r.title:SetWordWrap(false)
-        r.meta = r:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        r.meta = r:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
         r.meta:SetPoint("TOPLEFT", r.title, "BOTTOMLEFT", 0, -3)
         r.meta:SetPoint("TOPRIGHT", r.title, "BOTTOMRIGHT", 0, -3)
         r.meta:SetJustifyH("LEFT")
@@ -1064,7 +1085,11 @@ local function Build(parent)
             r.th = t.th
             r.title:SetText(t.title or "")
             local lastMsg = t.msgs[#t.msgs]
-            r.meta:SetText(NameMarkup(lastMsg.by) .. " · " .. date("%d.%m.%Y %H:%M", t.last or 0))
+            local meta = NameMarkup(lastMsg.by) .. " · " .. date("%d.%m.%Y %H:%M", t.last or 0)
+            if IsGuildMaster(own) then
+                meta = meta .. " · |cffe8b04aAn: " .. TargetShort(t.to) .. "|r" -- nur für den Gildenmeister sichtbar
+            end
+            r.meta:SetText(meta)
             r.bg:SetVertexColor(0.46, 0.53, 0.47, ui.sel == t.th and 0.22 or 0)
             if t.unread > 0 then
                 r.dot:SetVertexColor(1, 0.75, 0.2, 1)
@@ -1099,7 +1124,11 @@ local function Build(parent)
         if cur then
             ui.dTitle:SetText(cur.title or "")
             local tg = TARGET_BY_KEY[cur.to or "A"]
-            ui.dMeta:SetText("Sichtbar für: " .. (tg and tg.label or "Alle Berechtigten") .. " und " .. (cur.au == own and "dich" or cur.au))
+            local seen = "Sichtbar für: " .. (tg and tg.label or "Alle Berechtigten") .. " und " .. (cur.au == own and "dich" or cur.au)
+            if IsGuildMaster(own) then
+                seen = "|cffe8b04aAn: " .. TargetShort(cur.to) .. "|r  ·  " .. seen
+            end
+            ui.dMeta:SetText(seen)
             local out = {}
             for _, m in ipairs(cur.msgs) do
                 out[#out + 1] = NameMarkup(m.by) .. "  |cff9aa28e" .. date("%d.%m.%Y %H:%M", m.t or 0) .. "|r\n" .. (m.text or "") .. "\n"

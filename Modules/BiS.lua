@@ -321,7 +321,7 @@ local function MakeFlatButton(parent, text, width)
     hl:SetVertexColor(1, 1, 1, 0.08)
     hl:SetAllPoints(btn)
 
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     btn.label:SetText(text)
     return btn
@@ -364,7 +364,7 @@ local function CreateSlotButton(parent, def)
     hl:SetBlendMode("ADD")
     hl:SetAllPoints(btn)
 
-    btn.count = btn:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+    btn.count = btn:CreateFontString(nil, "OVERLAY", "AeternumNumberFontNormalSmall")
     btn.count:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -2, 2)
 
     btn:SetScript("OnEnter", ShowSlotTooltip)
@@ -485,16 +485,16 @@ local function GetRow(index)
     row.icon:SetPoint("LEFT", row, "LEFT", 6, 0)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
-    row.rank = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.rank = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     row.rank:SetPoint("RIGHT", row, "RIGHT", -8, 5)
     row.rank:SetJustifyH("RIGHT")
 
-    row.source = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.source = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     row.source:SetPoint("RIGHT", row, "RIGHT", -8, -8)
     row.source:SetJustifyH("RIGHT")
     row.source:SetTextColor(0.64, 0.67, 0.60)
 
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.name = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.name:SetPoint("LEFT", row.icon, "RIGHT", 8, 0)
     row.name:SetPoint("RIGHT", row, "RIGHT", -130, 0)
     row.name:SetJustifyH("LEFT")
@@ -569,7 +569,7 @@ local function GetConsRow(col, index)
     row.icon:SetPoint("LEFT", row, "LEFT", 4, 0)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.name = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
     row.name:SetPoint("RIGHT", row, "RIGHT", -4, 0)
     row.name:SetJustifyH("LEFT")
@@ -610,10 +610,10 @@ local function RefreshConsumables()
         local x = 8 + (col - 1) * (width + gap)
         local header = consHeaders[col]
         if not header then
-            header = detailPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+            header = detailPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
             header:SetTextColor(0.72, 0.77, 0.63)
             consHeaders[col] = header
-            consEmpty[col] = detailPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+            consEmpty[col] = detailPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
         end
         header:ClearAllPoints()
         header:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", x + 4, -114)
@@ -819,16 +819,45 @@ local TALENT_TABS = {
     DRUID = { "balance", "feral", "restoration" },
 }
 
+-- Ausgegebene Talentpunkte eines Talentbaums (aktive Talentgruppe): Summe der Ränge aller Talente.
+-- Gleiche Abfrage wie in AchievementsClassic, sie funktioniert in WoW Forever.
+local function TabPoints(tab)
+    if type(GetNumTalents) ~= "function" or type(GetTalentInfo) ~= "function" then
+        return 0
+    end
+    local group
+    if C_SpecializationInfo and type(C_SpecializationInfo.GetActiveSpecGroup) == "function" then
+        local ok, g = pcall(C_SpecializationInfo.GetActiveSpecGroup, false, false)
+        group = ok and tonumber(g) or nil
+    end
+    if not group and type(GetActiveTalentGroup) == "function" then
+        local ok, g = pcall(GetActiveTalentGroup, false, false)
+        group = ok and tonumber(g) or nil
+    end
+    local okCount, count = pcall(GetNumTalents, tab)
+    count = okCount and tonumber(count) or 0
+    local total = 0
+    for index = 1, count do
+        local ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index, false, false, group)
+        if not ok then
+            ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index)
+        end
+        if ok then
+            total = total + (tonumber(rank) or 0)
+        end
+    end
+    return total
+end
+
 -- Spec mit den meisten Talentpunkten, sonst nil (keine Punkte, gleich viele oder keine Talentdaten)
 local function PlayerSpec(class)
     local tabs = TALENT_TABS[class]
-    if not tabs or type(GetTalentTabInfo) ~= "function" then
+    if not tabs then
         return nil
     end
     local best, bestPoints, tie = nil, 0, false
     for index, spec in ipairs(tabs) do
-        local ok, _, _, points = pcall(GetTalentTabInfo, index)
-        points = ok and tonumber(points) or 0
+        local points = TabPoints(index)
         if points > bestPoints then
             best, bestPoints, tie = spec, points, false
         elseif points == bestPoints and points > 0 then
@@ -1277,11 +1306,11 @@ local function Build(parent)
     specHost:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -10, -40)
     specHost:SetHeight(24)
 
-    headingText = detailPanel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    headingText = detailPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     headingText:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 14, -74)
     headingText:SetTextColor(0.72, 0.77, 0.63)
 
-    subText = detailPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    subText = detailPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     subText:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -14, -78)
     subText:SetJustifyH("RIGHT")
     subText:SetTextColor(0.75, 0.78, 0.70)
@@ -1293,7 +1322,7 @@ local function Build(parent)
     line:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, -104)
     line:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -10, -104)
 
-    emptyText = detailPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    emptyText = detailPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     emptyText:SetPoint("TOP", detailPanel, "TOP", 0, -140)
     emptyText:Hide()
 

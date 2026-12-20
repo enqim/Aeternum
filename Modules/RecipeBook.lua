@@ -23,22 +23,23 @@ local _, ns = ...
 
 ns.RecipeBook = ns.RecipeBook or {}
 local RB = ns.RecipeBook
+local C = {} -- Konstanten gebündelt (Lua-Limit: höchstens 200 Locals je Datei, Ziel unter 140)
 
-local PROTOCOL_VERSION = 1
-local CATALOG_PROTOCOL_VERSION = 1
-local MAX_MESSAGE_BYTES = 255
-local MAX_CHUNKS = 12
-local MAX_IDS = 600
-local MAX_ID_VALUE = 99999999
-local FUTURE_TS_TOLERANCE = 300
-local BROADCAST_DELAY = 5
-local REQ_COOLDOWN = 60
-local MAX_SYNC_RECORDS = 25
-local MAX_CURATED = 1000 -- Obergrenze kuratierter Zusatzrezepte
-local MAX_WISHLIST = 200 -- Obergrenze offener Wunschlisten-Einträge
-local MAX_TOMBSTONES = 500 -- Obergrenze gespeicherter Lösch-/Ablehnungs-Zeitstempel
-local MAX_CATALOG_SYNC = 120 -- Obergrenze je RBCSYNC-Antwort
-local CATALOG_SYNC_COOLDOWN = 60
+C.PROTOCOL_VERSION = 1
+C.CATALOG_PROTOCOL_VERSION = 1
+C.MAX_MESSAGE_BYTES = 255
+C.MAX_CHUNKS = 12
+C.MAX_IDS = 600
+C.MAX_ID_VALUE = 99999999
+C.FUTURE_TS_TOLERANCE = 300
+C.BROADCAST_DELAY = 5
+C.REQ_COOLDOWN = 60
+C.MAX_SYNC_RECORDS = 25
+C.MAX_CURATED = 1000 -- Obergrenze kuratierter Zusatzrezepte
+C.MAX_WISHLIST = 200 -- Obergrenze offener Wunschlisten-Einträge
+C.MAX_TOMBSTONES = 500 -- Obergrenze gespeicherter Lösch-/Ablehnungs-Zeitstempel
+C.MAX_CATALOG_SYNC = 120 -- Obergrenze je RBCSYNC-Antwort
+C.CATALOG_SYNC_COOLDOWN = 60
 local CURATOR_RANKS = {
     ["Gildenmeister"] = true,
     ["Offizier"] = true,
@@ -46,7 +47,7 @@ local CURATOR_RANKS = {
     ["Gildenbanker"] = true,
 }
 
-local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+C.DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 -- ---------------------------------------------------------------------------
 -- Daten
@@ -76,7 +77,7 @@ local function ToBase36(n)
     local s = ""
     while n > 0 do
         local r = n % 36
-        s = DIGITS:sub(r + 1, r + 1) .. s
+        s = C.DIGITS:sub(r + 1, r + 1) .. s
         n = (n - r) / 36
     end
     return s
@@ -265,8 +266,8 @@ local CAT_LABELS = {
     mining = "Bergbau",
     npc = "NPC",
 }
-local KIND_CODE = { spell = "s", item = "i" }
-local CODE_KIND = { s = "spell", i = "item" }
+C.KIND_CODE = { spell = "s", item = "i" }
+C.CODE_KIND = { s = "spell", i = "item" }
 
 local RefreshList
 
@@ -339,7 +340,7 @@ local function IsValidTs(ts)
         return false
     end
     local now = Now()
-    if now > 0 and ts > now + FUTURE_TS_TOLERANCE then
+    if now > 0 and ts > now + C.FUTURE_TS_TOLERANCE then
         return false
     end
     return true
@@ -412,7 +413,7 @@ end
 local function PruneTombstones()
     local store = TombstoneStore()
     local total = CountTable(store)
-    if total <= MAX_TOMBSTONES then
+    if total <= C.MAX_TOMBSTONES then
         return
     end
     local items = {}
@@ -425,7 +426,7 @@ local function PruneTombstones()
         end
         return tostring(a.id) < tostring(b.id)
     end)
-    for i = 1, (#items - MAX_TOMBSTONES) do
+    for i = 1, (#items - C.MAX_TOMBSTONES) do
         store[items[i].id] = nil
     end
 end
@@ -489,9 +490,9 @@ local function InjectCurated()
 
     for id, e in pairs(curated) do
         local tomb = tombs[id]
-        local valid = type(id) == "number" and id > 0 and id <= MAX_ID_VALUE
+        local valid = type(id) == "number" and id > 0 and id <= C.MAX_ID_VALUE
             and type(e) == "table" and PROF_SET[e.cat]
-            and CODE_KIND[KIND_CODE[e.kind] or ""] ~= nil
+            and C.CODE_KIND[C.KIND_CODE[e.kind] or ""] ~= nil
             and CleanName(e.name) ~= nil
             and IsValidTs(tonumber(e.t) or 0)
             and not IsStaticRecipe(id)
@@ -508,9 +509,9 @@ local function InjectCurated()
         local deletedByTomb = type(tomb) == "table"
             and (tonumber(tomb.t) or 0) >= (tonumber(e.t) or 0)
             and (tomb.scope == "c" or tomb.by == e.by or IsCuratorActorOrStored(tomb.by, tomb.curator))
-        local valid = type(id) == "number" and id > 0 and id <= MAX_ID_VALUE
+        local valid = type(id) == "number" and id > 0 and id <= C.MAX_ID_VALUE
             and type(e) == "table" and PROF_SET[e.cat]
-            and CODE_KIND[KIND_CODE[e.kind] or ""] ~= nil
+            and C.CODE_KIND[C.KIND_CODE[e.kind] or ""] ~= nil
             and CleanName(e.name) ~= nil
             and IsValidTs(tonumber(e.t) or 0)
             and not IsStaticRecipe(id)
@@ -535,8 +536,8 @@ local function BuildMessages(name, rec)
     if ts <= 0 then
         return nil
     end
-    local worstHeader = string.format("RBK|%s|%d|%d|%d|", name, ts, MAX_CHUNKS, MAX_CHUNKS)
-    local budget = MAX_MESSAGE_BYTES - #worstHeader
+    local worstHeader = string.format("RBK|%s|%d|%d|%d|", name, ts, C.MAX_CHUNKS, C.MAX_CHUNKS)
+    local budget = C.MAX_MESSAGE_BYTES - #worstHeader
     if budget < 20 then
         return nil
     end
@@ -544,7 +545,7 @@ local function BuildMessages(name, rec)
     local bodies, current = {}, ""
     local count = 0
     for _, id in ipairs(SortedIds(rec.ids)) do
-        if id > 0 and id <= MAX_ID_VALUE and count < MAX_IDS then
+        if id > 0 and id <= C.MAX_ID_VALUE and count < C.MAX_IDS then
             local token = ToBase36(id)
             local piece = current == "" and token or ("," .. token)
             if #current + #piece > budget then
@@ -557,7 +558,7 @@ local function BuildMessages(name, rec)
         end
     end
     bodies[#bodies + 1] = current -- kann leer sein (alles abgewählt)
-    while #bodies > MAX_CHUNKS do
+    while #bodies > C.MAX_CHUNKS do
         bodies[#bodies] = nil
     end
 
@@ -582,7 +583,7 @@ local function SendCatalogChunks(prefix, pieces, channel, target)
     if not ns.Sync or type(pieces) ~= "table" or #pieces == 0 then
         return
     end
-    local budget = MAX_MESSAGE_BYTES - (#prefix + 1)
+    local budget = C.MAX_MESSAGE_BYTES - (#prefix + 1)
     local current = ""
     for _, piece in ipairs(pieces) do
         if #piece <= budget then
@@ -610,7 +611,7 @@ local function SendCurated(ids, channel, target)
     for _, id in ipairs(ids) do
         local e = store[id]
         local catCode = type(e) == "table" and CAT_TO_CODE[e.cat] or nil
-        local kCode = type(e) == "table" and KIND_CODE[e.kind] or nil
+        local kCode = type(e) == "table" and C.KIND_CODE[e.kind] or nil
         local ts = type(e) == "table" and math.floor(tonumber(e.t) or 0) or 0
         if catCode and kCode and ts > 0 and CleanActor(e.approvedBy) then
             pieces[#pieces + 1] = table.concat({
@@ -630,7 +631,7 @@ local function SendWishlist(ids, channel, target)
     for _, id in ipairs(ids) do
         local e = store[id]
         local catCode = type(e) == "table" and CAT_TO_CODE[e.cat] or nil
-        local kCode = type(e) == "table" and KIND_CODE[e.kind] or nil
+        local kCode = type(e) == "table" and C.KIND_CODE[e.kind] or nil
         local ts = type(e) == "table" and math.floor(tonumber(e.t) or 0) or 0
         local by = type(e) == "table" and CleanActor(e.by) or nil
         if catCode and kCode and ts > 0 and by then
@@ -668,8 +669,8 @@ end
 function RB:SuggestWishlist(id, cat, kind, name)
     id = tonumber(id)
     name = CleanName(name)
-    if not id or id ~= math.floor(id) or id < 1 or id > MAX_ID_VALUE or not name
-        or not PROF_SET[cat] or not CODE_KIND[KIND_CODE[kind] or ""] then
+    if not id or id ~= math.floor(id) or id < 1 or id > C.MAX_ID_VALUE or not name
+        or not PROF_SET[cat] or not C.CODE_KIND[C.KIND_CODE[kind] or ""] then
         return "invalid"
     end
     if IsStaticRecipe(id) then
@@ -684,7 +685,7 @@ function RB:SuggestWishlist(id, cat, kind, name)
         return "wish_exists", wish.cat
     end
     local wStore = WishlistStore()
-    if CountTable(wStore) >= MAX_WISHLIST then
+    if CountTable(wStore) >= C.MAX_WISHLIST then
         return "full"
     end
     local own = CleanActor(OwnName())
@@ -704,12 +705,12 @@ function RB:ApproveWishlist(id)
     end
     local wStore = WishlistStore()
     local entry = wStore[id]
-    if type(entry) ~= "table" or not PROF_SET[entry.cat] or not CODE_KIND[KIND_CODE[entry.kind] or ""]
+    if type(entry) ~= "table" or not PROF_SET[entry.cat] or not C.CODE_KIND[C.KIND_CODE[entry.kind] or ""]
         or not CleanName(entry.name) or IsStaticRecipe(id) then
         return false
     end
     local cStore = CuratedStore()
-    if not cStore[id] and CountTable(cStore) >= MAX_CURATED then
+    if not cStore[id] and CountTable(cStore) >= C.MAX_CURATED then
         CatalogMsg("Das Limit für kuratierte Zusatzrezepte ist erreicht.")
         return false
     end
@@ -812,7 +813,7 @@ local function ScheduleBroadcast()
         return
     end
     broadcastPending = true
-    ns.Sync:After(BROADCAST_DELAY, function()
+    ns.Sync:After(C.BROADCAST_DELAY, function()
         broadcastPending = false
         BroadcastOwn()
     end)
@@ -884,9 +885,9 @@ local function ParseIds(bodies)
             for token in body:gmatch("[^,]+") do
                 if token:match("^[0-9a-z]+$") and #token <= 6 then
                     local id = tonumber(token, 36)
-                    if id and id > 0 and id <= MAX_ID_VALUE and not set[id] then
+                    if id and id > 0 and id <= C.MAX_ID_VALUE and not set[id] then
                         count = count + 1
-                        if count > MAX_IDS then
+                        if count > C.MAX_IDS then
                             return set
                         end
                         set[id] = true
@@ -908,11 +909,11 @@ local function HandleRbk(parts, channel, shortSender)
         return
     end
     ts, idx, total = math.floor(ts), math.floor(idx), math.floor(total)
-    if ts <= 0 or total < 1 or total > MAX_CHUNKS or idx < 1 or idx > total then
+    if ts <= 0 or total < 1 or total > C.MAX_CHUNKS or idx < 1 or idx > total then
         return
     end
     local now = Now()
-    if now > 0 and ts > now + FUTURE_TS_TOLERANCE then
+    if now > 0 and ts > now + C.FUTURE_TS_TOLERANCE then
         return
     end
 
@@ -955,7 +956,7 @@ end
 local function HandleRbHello(parts, _, _, sender)
     local ver = tonumber(parts[2])
     local incoming = tonumber(parts[3])
-    if ver ~= PROTOCOL_VERSION or not incoming or incoming < 0 then
+    if ver ~= C.PROTOCOL_VERSION or not incoming or incoming < 0 then
         return
     end
     local localMax = MaxTimestamp()
@@ -997,7 +998,7 @@ local function HandleRbSync(parts, channel, _, sender)
         return a.name < b.name
     end)
     for i, item in ipairs(outgoing) do
-        if i > MAX_SYNC_RECORDS then
+        if i > C.MAX_SYNC_RECORDS then
             break
         end
         SendRecord(item.name, item.rec, "WHISPER", sender)
@@ -1009,7 +1010,7 @@ local function HandleRbReq(_, _, shortSender, sender)
     if (reqCooldowns[shortSender] or 0) > now then
         return
     end
-    reqCooldowns[shortSender] = now + REQ_COOLDOWN
+    reqCooldowns[shortSender] = now + C.REQ_COOLDOWN
     ns.Sync:After(math.random(2, 10), function()
         local own = OwnName()
         local rec = own ~= "" and Store()[own] or nil
@@ -1051,7 +1052,7 @@ local function HandleRbc(parts, channel, shortSender)
             entry:match("^([0-9a-z]+)%^(%a+)%^(%a)%^([0-9a-z]+)%^([^%^]+)%^([^%^]*)%^([^%^]+)$")
         local id = idToken and #idToken <= 6 and tonumber(idToken, 36) or nil
         local cat = catCode and CODE_TO_CAT[catCode] or nil
-        local kind = kindCode and CODE_KIND[kindCode] or nil
+        local kind = kindCode and C.CODE_KIND[kindCode] or nil
         local ts = tsToken and #tsToken <= 9 and tonumber(tsToken, 36) or nil
         local name = CleanName(rawName)
         local approvedBy
@@ -1061,12 +1062,12 @@ local function HandleRbc(parts, channel, shortSender)
             local cand = ns:ResolveGuildMemberName(rawApprovedBy)
             approvedBy = (cand and IsCuratorName(cand)) and cand or nil
         end
-        if id and id > 0 and id <= MAX_ID_VALUE and cat and kind and IsValidTs(ts) and name and approvedBy then
+        if id and id > 0 and id <= C.MAX_ID_VALUE and cat and kind and IsValidTs(ts) and name and approvedBy then
             local tomb = tombs[id]
             local existing = cStore[id]
             local blockedByTomb = type(tomb) == "table" and tomb.scope == "c" and (tonumber(tomb.t) or 0) >= ts
             local blockedByExisting = type(existing) == "table" and (tonumber(existing.t) or 0) >= ts
-            local capBlocked = not existing and CountTable(cStore) >= MAX_CURATED
+            local capBlocked = not existing and CountTable(cStore) >= C.MAX_CURATED
             if not IsStaticRecipe(id) and not blockedByTomb and not blockedByExisting and not capBlocked then
                 if type(existing) == "table" and existing.cat ~= cat then
                     RemoveRuntimeCustomRecipe(existing.cat, id)
@@ -1118,7 +1119,7 @@ local function HandleRbw(parts, channel, shortSender)
             entry:match("^([0-9a-z]+)%^(%a+)%^(%a)%^([0-9a-z]+)%^([^%^]+)%^([^%^]+)$")
         local id = idToken and #idToken <= 6 and tonumber(idToken, 36) or nil
         local cat = catCode and CODE_TO_CAT[catCode] or nil
-        local kind = kindCode and CODE_KIND[kindCode] or nil
+        local kind = kindCode and C.CODE_KIND[kindCode] or nil
         local ts = tsToken and #tsToken <= 9 and tonumber(tsToken, 36) or nil
         local name = CleanName(rawName)
         local by
@@ -1127,14 +1128,14 @@ local function HandleRbw(parts, channel, shortSender)
         else
             by = ns:ResolveGuildMemberName(rawBy) or CleanActor(rawBy)
         end
-        if id and id > 0 and id <= MAX_ID_VALUE and cat and kind and IsValidTs(ts) and name and by then
+        if id and id > 0 and id <= C.MAX_ID_VALUE and cat and kind and IsValidTs(ts) and name and by then
             local tomb = tombs[id]
             local existing = wStore[id]
             local blockedByTomb = type(tomb) == "table"
                 and (tonumber(tomb.t) or 0) >= ts
                 and (tomb.scope == "c" or tomb.by == by or IsCuratorActorOrStored(tomb.by, tomb.curator))
             local blockedByExisting = type(existing) == "table" and (tonumber(existing.t) or 0) >= ts
-            local capBlocked = not existing and CountTable(wStore) >= MAX_WISHLIST
+            local capBlocked = not existing and CountTable(wStore) >= C.MAX_WISHLIST
             if not IsStaticRecipe(id) and not cStore[id] and not blockedByTomb and not blockedByExisting and not capBlocked then
                 wStore[id] = { cat = cat, kind = kind, name = name, by = by, t = ts }
                 changed = true
@@ -1177,7 +1178,7 @@ local function HandleRbd(parts, channel, shortSender)
         else
             by = ns:ResolveGuildMemberName(rawBy)
         end
-        if id and id > 0 and id <= MAX_ID_VALUE and scope and IsValidTs(ts) and by then
+        if id and id > 0 and id <= C.MAX_ID_VALUE and scope and IsValidTs(ts) and by then
             local isCurator = IsCuratorName(by)
             local wish = wStore[id]
             local allowed = true
@@ -1226,7 +1227,7 @@ local function HandleRbcHello(parts, _, _, sender)
     local ver = tonumber(parts[2])
     local incomingTs = tonumber(parts[3])
     local incomingCount = tonumber(parts[4])
-    if ver ~= CATALOG_PROTOCOL_VERSION or not incomingTs or incomingTs < 0 or not incomingCount or incomingCount < 0 then
+    if ver ~= C.CATALOG_PROTOCOL_VERSION or not incomingTs or incomingTs < 0 or not incomingCount or incomingCount < 0 then
         return
     end
     local localMax, localCount = CatalogStats()
@@ -1263,7 +1264,7 @@ local function HandleRbcSync(parts, channel, shortSender, sender)
     if (catalogSyncCooldowns[shortSender] or 0) > now then
         return
     end
-    catalogSyncCooldowns[shortSender] = now + CATALOG_SYNC_COOLDOWN
+    catalogSyncCooldowns[shortSender] = now + C.CATALOG_SYNC_COOLDOWN
 
     local outgoing = {}
     for id, e in pairs(CuratedStore()) do
@@ -1293,7 +1294,7 @@ local function HandleRbcSync(parts, channel, shortSender, sender)
 
     local curIds, wishIds, delIds = {}, {}, {}
     for i, item in ipairs(outgoing) do
-        if i > MAX_CATALOG_SYNC then
+        if i > C.MAX_CATALOG_SYNC then
             break
         end
         if item.kind == "c" then
@@ -1337,7 +1338,7 @@ function RB:Init()
         helloSinceTs = localMax
         bestHaveTs = localMax
         bestHaveSender = nil
-        ns.Sync:Enqueue(string.format("RBHELLO|%d|%d", PROTOCOL_VERSION, localMax), "GUILD")
+        ns.Sync:Enqueue(string.format("RBHELLO|%d|%d", C.PROTOCOL_VERSION, localMax), "GUILD")
 
         ns.Sync:After(2.0, function()
             collectingHave = false
@@ -1355,7 +1356,7 @@ function RB:Init()
             bestCatalogHaveTs = catMax
             bestCatalogHaveCount = catCount
             bestCatalogHaveSender = nil
-            ns.Sync:Enqueue(string.format("RBCHELLO|%d|%d|%d", CATALOG_PROTOCOL_VERSION, catMax, catCount), "GUILD")
+            ns.Sync:Enqueue(string.format("RBCHELLO|%d|%d|%d", C.CATALOG_PROTOCOL_VERSION, catMax, catCount), "GUILD")
 
             ns.Sync:After(2.0, function()
                 collectingCatalogHave = false
@@ -1372,9 +1373,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Oberfläche
 
-local WHITE = "Interface\\Buttons\\WHITE8x8"
-local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
-local ROW_H = 42
+C.WHITE = "Interface\\Buttons\\WHITE8x8"
+C.QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+C.ROW_H = 42
 
 local CATEGORIES = {
     { key = "all",            label = "Alle Berufe", icon = "Interface\\Icons\\INV_Misc_Book_09" },
@@ -1446,7 +1447,7 @@ local function IconFor(id, kind)
             icon = C_Spell.GetSpellTexture(id)
         end
     end
-    return icon or QUESTION
+    return icon or C.QUESTION
 end
 
 local function BuildLink(id, kind, name)
@@ -1519,7 +1520,7 @@ local function MakePanel(parent)
     local panel = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
     if type(panel.SetBackdrop) == "function" then
         panel:SetBackdrop({
-            bgFile = WHITE,
+            bgFile = C.WHITE,
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true,
             tileSize = 16,
@@ -1575,12 +1576,12 @@ local function MakeFlatButton(parent, text, width, height)
     btn:RegisterForClicks("LeftButtonUp")
 
     btn.bg = btn:CreateTexture(nil, "BACKGROUND")
-    btn.bg:SetTexture(WHITE)
+    btn.bg:SetTexture(C.WHITE)
     btn.bg:SetAllPoints(btn)
 
     local function BorderLine()
         local t = btn:CreateTexture(nil, "BORDER")
-        t:SetTexture(WHITE)
+        t:SetTexture(C.WHITE)
         t:SetVertexColor(0.29, 0.33, 0.31, 0.80)
         return t
     end
@@ -1599,16 +1600,16 @@ local function MakeFlatButton(parent, text, width, height)
     right:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
 
     btn.bottomBorder = btn:CreateTexture(nil, "BORDER")
-    btn.bottomBorder:SetTexture(WHITE)
+    btn.bottomBorder:SetTexture(C.WHITE)
     btn.bottomBorder:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
     btn.bottomBorder:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
 
     local hl = btn:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetTexture(WHITE)
+    hl:SetTexture(C.WHITE)
     hl:SetVertexColor(1, 1, 1, 0.08)
     hl:SetAllPoints(btn)
 
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     btn.label:SetText(text)
     return btn
@@ -1872,24 +1873,24 @@ local function GetRow(index)
         return row
     end
     row = CreateFrame("Button", nil, scrollChild)
-    row:SetHeight(ROW_H)
-    row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -((index - 1) * ROW_H))
-    row:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -((index - 1) * ROW_H))
+    row:SetHeight(C.ROW_H)
+    row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -((index - 1) * C.ROW_H))
+    row:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -((index - 1) * C.ROW_H))
     row:RegisterForClicks("LeftButtonUp")
 
     row.bg = row:CreateTexture(nil, "BACKGROUND")
-    row.bg:SetTexture(WHITE)
+    row.bg:SetTexture(C.WHITE)
     row.bg:SetAllPoints(row)
 
     local sep = row:CreateTexture(nil, "BORDER")
-    sep:SetTexture(WHITE)
+    sep:SetTexture(C.WHITE)
     sep:SetVertexColor(0.55, 0.60, 0.52, 0.28)
     sep:SetHeight(ns:PixelSize(sep))
     sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
     sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
 
     local hl = row:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetTexture(WHITE)
+    hl:SetTexture(C.WHITE)
     hl:SetVertexColor(0.66, 0.70, 0.58, 0.12)
     hl:SetAllPoints(row)
 
@@ -1904,7 +1905,7 @@ local function GetRow(index)
     row.checkMark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
 
     row.iconBorder = row:CreateTexture(nil, "ARTWORK")
-    row.iconBorder:SetTexture(WHITE)
+    row.iconBorder:SetTexture(C.WHITE)
     row.iconBorder:SetSize(34, 34)
     row.iconBorder:SetPoint("LEFT", row, "LEFT", 42, 0)
 
@@ -1913,19 +1914,19 @@ local function GetRow(index)
     row.icon:SetPoint("CENTER", row.iconBorder, "CENTER", 0, 0)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
-    row.crafters = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.crafters = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.crafters:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     row.crafters:SetWidth(200)
     row.crafters:SetJustifyH("RIGHT")
     row.crafters:SetWordWrap(false)
 
-    row.zone = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.zone = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.zone:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     row.zone:SetWidth(150)
     row.zone:SetJustifyH("RIGHT")
     row.zone:SetWordWrap(false)
 
-    row.prof = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.prof = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.prof:SetPoint("RIGHT", row, "RIGHT", -218, 0)
     row.prof:SetWidth(140)
     row.prof:SetJustifyH("RIGHT")
@@ -1938,7 +1939,7 @@ local function GetRow(index)
     row.knownTex:SetPoint("RIGHT", row.crafters, "LEFT", -6, 0)
     row.knownTex:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
 
-    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.name = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.name:SetPoint("LEFT", row.icon, "RIGHT", 10, 0)
     row.name:SetPoint("RIGHT", row.knownTex, "LEFT", -6, 0)
     row.name:SetJustifyH("LEFT")
@@ -1957,10 +1958,10 @@ local function GetRow(index)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         if IsOwnCurator() then
             GameTooltip:AddLine("Vorschlag ablehnen", 1, 0.82, 0)
-            GameTooltip:AddLine("Entfernt den Vorschlag gildenweit von der Wunschliste.", 0.85, 0.85, 0.80, true)
+            GameTooltip:AddLine("Entfernt den Vorschlag gildenweit von der Wunschliste.", 1, 1, 1, true)
         else
             GameTooltip:AddLine("Vorschlag zurückziehen", 1, 0.82, 0)
-            GameTooltip:AddLine("Entfernt deinen eigenen Vorschlag wieder von der Wunschliste.", 0.85, 0.85, 0.80, true)
+            GameTooltip:AddLine("Entfernt deinen eigenen Vorschlag wieder von der Wunschliste.", 1, 1, 1, true)
         end
         GameTooltip:Show()
     end)
@@ -1980,14 +1981,14 @@ local function GetRow(index)
     row.approveBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Freigeben", 1, 0.82, 0)
-        GameTooltip:AddLine("Übernimmt dieses Rezept gildenweit in das kuratierte Rezeptbuch.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Übernimmt dieses Rezept gildenweit in das kuratierte Rezeptbuch.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     row.approveBtn:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
 
-    row.wishStatus = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.wishStatus = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     row.wishStatus:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     row.wishStatus:SetWidth(140)
     row.wishStatus:SetJustifyH("RIGHT")
@@ -2013,7 +2014,7 @@ local function GetRow(index)
     row.removeBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Zusatzrezept entfernen", 1, 0.82, 0)
-        GameTooltip:AddLine("Entfernt dieses freigegebene Zusatzrezept gildenweit aus dem Rezeptbuch.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Entfernt dieses freigegebene Zusatzrezept gildenweit aus dem Rezeptbuch.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     row.removeBtn:SetScript("OnLeave", function()
@@ -2210,7 +2211,7 @@ RefreshList = function()
 
             row:Show()
         end
-        scrollChild:SetHeight(math.max(1, #list * ROW_H))
+        scrollChild:SetHeight(math.max(1, #list * C.ROW_H))
 
         if #list == 0 then
             if #all == 0 then
@@ -2413,7 +2414,7 @@ RefreshList = function()
         end
         row:Show()
     end
-    scrollChild:SetHeight(math.max(1, #list * ROW_H))
+    scrollChild:SetHeight(math.max(1, #list * C.ROW_H))
 
     if #list == 0 then
         if #all == 0 then
@@ -2458,8 +2459,8 @@ end
 
 local function WarnTooMany()
     local own = Store()[OwnName()]
-    if type(own) == "table" and type(own.ids) == "table" and #SortedIds(own.ids) > MAX_IDS then
-        Msg(string.format("Du hast mehr als %d Rezepte markiert. Die Gilde sieht nur die ersten %d.", MAX_IDS, MAX_IDS))
+    if type(own) == "table" and type(own.ids) == "table" and #SortedIds(own.ids) > C.MAX_IDS then
+        Msg(string.format("Du hast mehr als %d Rezepte markiert. Die Gilde sieht nur die ersten %d.", C.MAX_IDS, C.MAX_IDS))
     end
 end
 
@@ -2561,6 +2562,170 @@ local function SubmitWishlistLink(text)
 end
 
 -- Shift+Klick auf Rezepte fügt den Link ins aktive Linkfeld ein
+-- ---------------------------------------------------------------------------
+-- Berufefenster abgleichen
+--
+-- Liest die Rezepte des gerade geöffneten eigenen Berufefensters (Handwerk bzw. Verzauberkunst) und
+-- aktiviert nur die, die mit einem fest hinterlegten Rezept (lua\Recipes.lua) übereinstimmen.
+-- Es wird nichts neu angelegt und nichts auf die Wunschliste gesetzt. Zugeordnet wird ausschließlich
+-- über die ID des Rezeptlinks (Spell-ID) bzw. bei Gegenstands-Rezepten über die ID des hergestellten Gegenstands.
+
+function C.LinkId(link, wanted)
+    if type(link) ~= "string" then
+        return nil
+    end
+    local linkType, idText = link:match("|H(%a+):(%d+)")
+    local id = tonumber(idText)
+    if not id or id < 1 then
+        return nil
+    end
+    if wanted == "spell" and (linkType == "enchant" or linkType == "spell") then
+        return id
+    end
+    if wanted == "item" and linkType == "item" then
+        return id
+    end
+    return nil
+end
+
+function C.WindowShown(frame)
+    return type(frame) == "table" and type(frame.IsShown) == "function" and frame:IsShown() and true or false
+end
+
+C.OTHER_WINDOW = "Das Fenster zeigt die Berufe eines anderen Spielers. Öffne dein eigenes Berufefenster."
+C.NOT_READABLE = "Das Berufefenster lässt sich in diesem Client nicht auslesen."
+
+-- Liefert eine Liste { Rezeptlink, Gegenstandslink } je Rezept des offenen Fensters, oder nil und einen Grund
+function C.ReadProfessionWindow()
+    local list = {}
+    if C.WindowShown(TradeSkillFrame) and type(GetNumTradeSkills) == "function" then
+        if type(IsTradeSkillLinked) == "function" and IsTradeSkillLinked() then
+            return nil, C.OTHER_WINDOW
+        end
+        if type(C_TradeSkillUI) == "table" and type(C_TradeSkillUI.IsTradeSkillGuild) == "function" and C_TradeSkillUI.IsTradeSkillGuild() then
+            return nil, C.OTHER_WINDOW
+        end
+        if type(GetTradeSkillRecipeLink) ~= "function" then
+            return nil, C.NOT_READABLE
+        end
+        -- eingeklappte Kategorien kurz aufklappen, danach wieder einklappen
+        local collapsed = {}
+        for i = 1, GetNumTradeSkills() do
+            local name, kind, _, isExpanded = GetTradeSkillInfo(i)
+            if kind == "header" and not isExpanded then
+                collapsed[name] = true
+            end
+        end
+        if next(collapsed) and type(ExpandTradeSkillSubClass) == "function" then
+            pcall(ExpandTradeSkillSubClass, 0)
+        end
+        for i = 1, GetNumTradeSkills() do
+            local _, kind = GetTradeSkillInfo(i)
+            if kind ~= "header" then
+                local itemLink = type(GetTradeSkillItemLink) == "function" and GetTradeSkillItemLink(i) or nil
+                list[#list + 1] = { GetTradeSkillRecipeLink(i), itemLink }
+            end
+        end
+        if next(collapsed) and type(CollapseTradeSkillSubClass) == "function" then
+            for i = GetNumTradeSkills(), 1, -1 do
+                local name, kind = GetTradeSkillInfo(i)
+                if kind == "header" and collapsed[name] then
+                    pcall(CollapseTradeSkillSubClass, i)
+                end
+            end
+        end
+        return list
+    end
+    if C.WindowShown(CraftFrame) and type(GetNumCrafts) == "function" then
+        if type(GetCraftItemLink) ~= "function" then
+            return nil, C.NOT_READABLE
+        end
+        local collapsed = {}
+        for i = 1, GetNumCrafts() do
+            local name, _, kind, _, isExpanded = GetCraftInfo(i)
+            if kind == "header" and not isExpanded then
+                collapsed[name] = true
+            end
+        end
+        if next(collapsed) and type(ExpandCraftSkillLine) == "function" then
+            pcall(ExpandCraftSkillLine, 0)
+        end
+        for i = 1, GetNumCrafts() do
+            local _, _, kind = GetCraftInfo(i)
+            if kind ~= "header" then
+                list[#list + 1] = { GetCraftItemLink(i), nil }
+            end
+        end
+        if next(collapsed) and type(CollapseCraftSkillLine) == "function" then
+            for i = GetNumCrafts(), 1, -1 do
+                local name, _, kind = GetCraftInfo(i)
+                if kind == "header" and collapsed[name] then
+                    pcall(CollapseCraftSkillLine, i)
+                end
+            end
+        end
+        return list
+    end
+    return nil, "Öffne zuerst dein Berufefenster (Beruf anklicken), dann nochmal abgleichen."
+end
+
+function RB:SyncFromWindow()
+    local entries, reason = C.ReadProfessionWindow()
+    if not entries then
+        Msg(reason)
+        return false
+    end
+    if #entries == 0 then
+        Msg("Im Berufefenster sind keine Rezepte zu sehen (Filter oder Suche aktiv?).")
+        return false
+    end
+    local ids, seen = {}, {}
+    local firstCat, mixed
+    for _, e in ipairs(entries) do
+        local spellId = C.LinkId(e[1], "spell")
+        local itemId = C.LinkId(e[2], "item")
+        local hit, cat
+        local c1 = spellId and CategoryOf(spellId)
+        if c1 and ns.Recipes[c1][spellId].kind == "spell" then
+            hit, cat = spellId, c1
+        elseif itemId then
+            local c2 = CategoryOf(itemId)
+            if c2 and ns.Recipes[c2][itemId].kind == "item" then
+                hit, cat = itemId, c2
+            end
+        end
+        if hit and not seen[hit] then
+            seen[hit] = true
+            ids[#ids + 1] = hit
+            if firstCat and firstCat ~= cat then
+                mixed = true
+            end
+            firstCat = firstCat or cat
+        end
+    end
+    if #ids == 0 then
+        Msg("Keines der Rezepte im Berufefenster steht im Rezeptbuch.")
+        return false
+    end
+    local fresh = 0
+    for _, id in ipairs(ids) do
+        if RB:CanMark(id) and not RB:IsKnownByMe(id) then
+            fresh = fresh + 1
+        end
+    end
+    RB:SetKnownMany(ids, true)
+    Msg(string.format("Berufefenster abgeglichen: %d von %d Rezepten stehen im Rezeptbuch, %d neu für dich aktiviert.", #ids, #entries, fresh))
+    if #entries > #ids then
+        Msg("Rezepte, die nicht im Rezeptbuch stehen, wurden nicht übernommen (einzeln über den Rezeptlink vorschlagen). Durch Filter oder Suche im Berufefenster ausgeblendete Rezepte werden nicht erkannt.")
+    end
+    WarnTooMany()
+    if firstCat and not mixed then
+        ShowMineOf(firstCat)
+    end
+    RefreshList()
+    return true
+end
+
 local function InstallLinkHook()
     if type(hooksecurefunc) ~= "function" then
         return
@@ -2605,7 +2770,7 @@ local function Build(parent)
     end)
 
     -- Suche und Filter
-    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -5)
     searchLabel:SetText("Suche:")
     searchLabel:SetTextColor(0.87, 0.89, 0.83)
@@ -2630,7 +2795,7 @@ local function Build(parent)
         local opts = {}
         for _, cat in ipairs(CATEGORIES) do
             local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[cat.key] or nil
-            opts[#opts + 1] = { key = cat.key, label = cat.label, icon = cat.icon or (meta and meta.icon) or QUESTION }
+            opts[#opts + 1] = { key = cat.key, label = cat.label, icon = cat.icon or (meta and meta.icon) or C.QUESTION }
         end
         return opts
     end, function(key)
@@ -2677,7 +2842,10 @@ local function Build(parent)
     end)
     manageBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Verwalten", 1, 0.82, 0)
         GameTooltip:AddLine("Handwerker können hier ihre Rezepte aktivieren, die andere Spieler sehen sollen.", 1, 1, 1, true)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Rezepte lassen sich einzeln anhaken, per Rezeptlink aktivieren oder mit \"Berufefenster abgleichen\" alle auf einmal aktivieren.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     manageBtn:SetScript("OnLeave", function()
@@ -2751,7 +2919,7 @@ local function Build(parent)
     infoPanel:SetWidth(440)
     if type(infoPanel.SetBackdrop) == "function" then
         infoPanel:SetBackdrop({
-            bgFile = WHITE,
+            bgFile = C.WHITE,
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true, tileSize = 16, edgeSize = 16,
             insets = { left = 4, right = 4, top = 4, bottom = 4 },
@@ -2760,11 +2928,11 @@ local function Build(parent)
         infoPanel:SetBackdropBorderColor(0.49, 0.54, 0.47, 1)
     end
     infoPanel:Hide()
-    local infoTitle = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    local infoTitle = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     infoTitle:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 16, -14)
     infoTitle:SetText("Rezeptbuch")
     infoTitle:SetTextColor(0.72, 0.77, 0.63)
-    local infoText = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    local infoText = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
     infoText:SetPoint("TOPLEFT", infoTitle, "BOTTOMLEFT", 0, -10)
     infoText:SetWidth(408)
     infoText:SetJustifyH("LEFT")
@@ -2794,7 +2962,7 @@ local function Build(parent)
     parent:HookScript("OnHide", CloseInfo)
 
     -- Hinweiszeile über der Liste
-    hintLine = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    hintLine = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     hintLine:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -37)
     hintLine:SetPoint("RIGHT", parent, "RIGHT", -4, 0)
     hintLine:SetJustifyH("LEFT")
@@ -2808,7 +2976,7 @@ local function Build(parent)
     addBar:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
     addBar:SetHeight(24)
     addBar:Hide()
-    local linkLabel = addBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local linkLabel = addBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     linkLabel:SetPoint("LEFT", addBar, "LEFT", 2, 0)
     linkLabel:SetText("Rezeptlink:")
     linkLabel:SetTextColor(0.72, 0.77, 0.63)
@@ -2830,18 +2998,44 @@ local function Build(parent)
         end
     end
     addBtn:SetScript("OnClick", SubmitLink)
+    addBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Auf Wunschliste", 1, 0.82, 0)
+        GameTooltip:AddLine("Prüft den Rezeptlink im Feld. Steht das Rezept schon im Rezeptbuch, wird es für dich aktiviert. Sonst kommt es auf die Wunschliste, wo Gildenmeister, Offiziere, Raid-Leads und Gildenbanker es freigeben können.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    addBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
     linkBox:SetScript("OnEnterPressed", SubmitLink)
     linkBox:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Rezeptlink prüfen / vorschlagen", 1, 0.82, 0)
-        GameTooltip:AddLine("Feld anklicken, dann mit Shift auf ein Rezept klicken (Berufefenster oder Chat). Steht es schon im Rezeptbuch, wird es für dich aktiviert; sonst landet es auf der Wunschliste.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Feld anklicken, dann mit Shift auf ein Rezept klicken (Berufefenster oder Chat). Steht es schon im Rezeptbuch, wird es für dich aktiviert; sonst landet es auf der Wunschliste.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     linkBox:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
-    local addHint = addBar:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    addHint:SetPoint("LEFT", addBtn, "RIGHT", 12, 0)
+    local syncBtn = MakeFlatButton(addBar, "Berufefenster abgleichen", 168)
+    StyleAction(syncBtn)
+    syncBtn:SetPoint("LEFT", addBtn, "RIGHT", 6, 0)
+    syncBtn:SetScript("OnClick", function()
+        RB:SyncFromWindow()
+    end)
+    syncBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Berufefenster abgleichen", 1, 0.82, 0)
+        GameTooltip:AddLine("Aktiviert alle Rezepte deines geöffneten Berufefensters, die bereits im Rezeptbuch stehen. So musst du sie nicht einzeln anhaken.", 1, 1, 1, true)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Dein eigenes Berufefenster muss dazu geöffnet sein. Es wird nichts importiert und nichts zum Rezeptbuch hinzugefügt.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    syncBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    local addHint = addBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    addHint:SetPoint("LEFT", syncBtn, "RIGHT", 12, 0)
     addHint:SetPoint("RIGHT", addBar, "RIGHT", -4, 0)
     addHint:SetJustifyH("LEFT")
     addHint:SetWordWrap(false)
@@ -2855,7 +3049,7 @@ local function Build(parent)
     wishAddBar:SetHeight(24)
     wishAddBar:Hide()
 
-    local wishProfLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local wishProfLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     wishProfLabel:SetPoint("LEFT", wishAddBar, "LEFT", 2, 0)
     wishProfLabel:SetText("Beruf:")
     wishProfLabel:SetTextColor(0.72, 0.77, 0.63)
@@ -2864,7 +3058,7 @@ local function Build(parent)
         local opts = {}
         for _, key in ipairs(PROFESSION_KEYS) do
             local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[key] or nil
-            opts[#opts + 1] = { key = key, label = CategoryLabel(key), icon = (meta and meta.icon) or QUESTION }
+            opts[#opts + 1] = { key = key, label = CategoryLabel(key), icon = (meta and meta.icon) or C.QUESTION }
         end
         return opts
     end, function(key)
@@ -2874,7 +3068,7 @@ local function Build(parent)
     end, true)
     wishProfDropdown:SetPoint("LEFT", wishProfLabel, "RIGHT", 8, 0)
 
-    local wishLinkLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local wishLinkLabel = wishAddBar:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     wishLinkLabel:SetPoint("LEFT", wishProfDropdown, "RIGHT", 12, 0)
     wishLinkLabel:SetText("Rezeptlink:")
     wishLinkLabel:SetTextColor(0.72, 0.77, 0.63)
@@ -2902,7 +3096,7 @@ local function Build(parent)
     wishLinkBox:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Rezept für die Wunschliste vorschlagen", 1, 0.82, 0)
-        GameTooltip:AddLine("Beruf auswählen, Feld anklicken und mit Shift auf ein einzelnes Rezept klicken (Chat, Berufefenster oder Auktionshaus). Jeder Gildi kann fehlende Rezepte vorschlagen.", 0.85, 0.85, 0.80, true)
+        GameTooltip:AddLine("Beruf auswählen, Feld anklicken und mit Shift auf ein einzelnes Rezept klicken (Chat, Berufefenster oder Auktionshaus). Jeder Gildi kann fehlende Rezepte vorschlagen.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     wishLinkBox:SetScript("OnLeave", function()
@@ -2923,7 +3117,7 @@ local function Build(parent)
     headerRow:SetHeight(26)
 
     local headerLine = headerRow:CreateTexture(nil, "BORDER")
-    headerLine:SetTexture(WHITE)
+    headerLine:SetTexture(C.WHITE)
     headerLine:SetVertexColor(0.55, 0.60, 0.52, 0.45)
     headerLine:SetHeight(ns:PixelSize(headerLine))
     headerLine:SetPoint("BOTTOMLEFT", headerRow, "BOTTOMLEFT", 0, 0)
@@ -2960,18 +3154,18 @@ local function Build(parent)
         GameTooltip:Hide()
     end)
 
-    headerName = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerName = headerRow:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     headerName:SetPoint("LEFT", headerRow, "LEFT", 10, 0)
     headerName:SetText("Rezept")
     headerName:SetTextColor(0.72, 0.77, 0.63)
 
     headerRowFrame = headerRow
-    headerCrafters = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerCrafters = headerRow:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     headerCrafters:SetPoint("RIGHT", headerRow, "RIGHT", -12, 0)
     headerCrafters:SetText("Handwerker")
     headerCrafters:SetTextColor(0.72, 0.77, 0.63)
 
-    headerProf = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerProf = headerRow:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     headerProf:SetPoint("RIGHT", headerRow, "RIGHT", -218, 0)
     headerProf:SetWidth(140)
     headerProf:SetJustifyH("RIGHT")
@@ -2979,7 +3173,7 @@ local function Build(parent)
     headerProf:SetTextColor(0.72, 0.77, 0.63)
     headerProf:Hide()
 
-    headerZone = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerZone = headerRow:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     headerZone:SetPoint("RIGHT", headerRow, "RIGHT", -12, 0)
     headerZone:SetText("Ort")
     headerZone:SetTextColor(0.72, 0.77, 0.63)
@@ -2991,7 +3185,7 @@ local function Build(parent)
     scrollFrame:SetScript("OnMouseWheel", function(self, delta)
         local current = self:GetVerticalScroll() or 0
         local maxScroll = self:GetVerticalScrollRange() or 0
-        local nextScroll = current - (delta * ROW_H * 3)
+        local nextScroll = current - (delta * C.ROW_H * 3)
         if nextScroll < 0 then
             nextScroll = 0
         elseif nextScroll > maxScroll then
@@ -3009,7 +3203,7 @@ local function Build(parent)
         end
     end)
 
-    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     emptyText:SetPoint("CENTER", listPanel, "CENTER", -10, 0)
     emptyText:Hide()
 

@@ -83,14 +83,14 @@ local function GetOrCreateRow(index)
     row.onlineDot:SetPoint("LEFT", row, "LEFT", 6, 0)
     row.onlineDot:SetTexture("Interface\\FriendsFrame\\StatusIcon-Online")
 
-    row.rankText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.rankText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.rankText:SetPoint("RIGHT", row, "RIGHT", -10, 0)
     row.rankText:SetWidth(180)
     row.rankText:SetJustifyH("RIGHT")
     row.rankText:SetWordWrap(false)
     row.rankText:SetTextColor(0.75, 0.78, 0.70)
 
-    row.nameText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.nameText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     row.nameText:SetPoint("LEFT", row, "LEFT", 26, 0)
     row.nameText:SetPoint("RIGHT", row.rankText, "LEFT", -10, 0)
     row.nameText:SetJustifyH("LEFT")
@@ -224,8 +224,55 @@ local function Build(parent)
     local panelTemplate = BackdropTemplateMixin and "BackdropTemplate" or nil
     local infoPanel = CreateFrame("Frame", nil, parent, panelTemplate)
     infoPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
-    infoPanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
+    infoPanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -338, 0)
     infoPanel:SetHeight(186)
+
+    -- eigener Bereich rechts daneben: Wünsche, Probleme, Kritik an die Gildenleitung
+    local feedbackPanel = CreateFrame("Frame", nil, parent, panelTemplate)
+    feedbackPanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
+    feedbackPanel:SetSize(330, 186)
+    if type(feedbackPanel.SetBackdrop) == "function" then
+        feedbackPanel:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8x8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        feedbackPanel:SetBackdropColor(0.11, 0.14, 0.13, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(feedbackPanel, 0.11, 0.14, 0.13)
+        feedbackPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+
+    local feedbackHeading = feedbackPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    feedbackHeading:SetPoint("TOPLEFT", feedbackPanel, "TOPLEFT", 12, -12)
+    feedbackHeading:SetText("Feedback")
+    feedbackHeading:SetTextColor(0.72, 0.77, 0.63)
+
+    local feedbackLine = feedbackPanel:CreateTexture(nil, "ARTWORK")
+    feedbackLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    feedbackLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
+    feedbackLine:SetHeight(ns:PixelSize(feedbackLine))
+    feedbackLine:SetPoint("TOPLEFT", feedbackPanel, "TOPLEFT", 10, -34)
+    feedbackLine:SetPoint("TOPRIGHT", feedbackPanel, "TOPRIGHT", -10, -34)
+
+    local feedbackText = feedbackPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    feedbackText:SetPoint("TOPLEFT", feedbackPanel, "TOPLEFT", 12, -42)
+    feedbackText:SetPoint("TOPRIGHT", feedbackPanel, "TOPRIGHT", -12, -42)
+    feedbackText:SetJustifyH("LEFT")
+    feedbackText:SetJustifyV("TOP")
+    feedbackText:SetWordWrap(true)
+    feedbackText:SetTextColor(0.87, 0.89, 0.83)
+    feedbackText:SetText("Wunsch, Problem oder Kritik zum Addon oder zur Gilde? Schreib es uns und bestimme, wer es lesen darf: alle Berechtigten oder nur ein Rang.\n|cffe8665aWirklich Vertrauliches schick uns lieber per Ingame-Post, Flüstern oder Discord.|r")
+
+    local feedbackBtn = ns.UI.CreateButton(feedbackPanel, "Ticket erstellen", 306, 26)
+    feedbackBtn:SetPoint("BOTTOM", feedbackPanel, "BOTTOM", 0, 14)
+    feedbackBtn:SetScript("OnClick", function()
+        if ns.Feedback and type(ns.Feedback.OpenCompose) == "function" then
+            ns.Feedback.OpenCompose()
+        end
+    end)
 
     if type(infoPanel.SetBackdrop) == "function" then
         infoPanel:SetBackdrop({
@@ -241,7 +288,7 @@ local function Build(parent)
         infoPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
     end
 
-    local discordLabel = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local discordLabel = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     discordLabel:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, -12)
     discordLabel:SetText("Discord:")
     discordLabel:SetTextColor(0.72, 0.77, 0.63)
@@ -282,7 +329,7 @@ local function Build(parent)
         end
     end)
 
-    local hintText = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local hintText = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     hintText:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, -38)
     hintText:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -12, -38)
     hintText:SetJustifyH("LEFT")
@@ -299,7 +346,7 @@ local function Build(parent)
 
     for idx, lineText in ipairs(INFO_LINES) do
         local lineY = -66 - ((idx - 1) * 22)
-        local line = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        local line = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         line:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, lineY)
         line:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -12, lineY)
         line:SetJustifyH("LEFT")
@@ -308,12 +355,12 @@ local function Build(parent)
         line:SetText(lineText)
     end
 
-    local contactsHeading = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local contactsHeading = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     contactsHeading:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -194)
     contactsHeading:SetText("Aktuell online (Ansprechpartner)")
     contactsHeading:SetTextColor(0.72, 0.77, 0.63)
 
-    countText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    countText = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     countText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -194)
     countText:SetJustifyH("RIGHT")
     countText:SetTextColor(0.75, 0.78, 0.70)
@@ -361,7 +408,7 @@ local function Build(parent)
         end
     end)
 
-    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     emptyText:SetPoint("CENTER", listPanel, "CENTER", -10, 0)
     emptyText:SetText("Aktuell keine Ansprechpartner online.")
     emptyText:Hide()
@@ -385,7 +432,7 @@ local function Build(parent)
         motdPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
     end
 
-    local motdHeading = motdPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local motdHeading = motdPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     motdHeading:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 12, -10)
     motdHeading:SetText("Gildennachricht des Tages")
     motdHeading:SetTextColor(0.72, 0.77, 0.63)
@@ -397,7 +444,7 @@ local function Build(parent)
     motdLine:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 10, -28)
     motdLine:SetPoint("TOPRIGHT", motdPanel, "TOPRIGHT", -10, -28)
 
-    motdText = motdPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    motdText = motdPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     motdText:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 12, -34)
     motdText:SetPoint("BOTTOMRIGHT", motdPanel, "BOTTOMRIGHT", -12, 8)
     motdText:SetJustifyH("LEFT")
