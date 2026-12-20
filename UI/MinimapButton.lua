@@ -26,6 +26,82 @@ local MINIMAP_SHAPES = {
     ["TRICORNER-BOTTOMRIGHT"] = { true, true, true, false },
 }
 
+-- Menü des Minimap-Buttons (Rechtsklick): Gildenmitglieder in der Zone, Einstellungen
+local minimapMenu, menuCatcher
+local MENU_ITEMS = {
+    { "Gildies der Zone", function()
+        if ns.ZoneMembers and type(ns.ZoneMembers.Toggle) == "function" then
+            ns.ZoneMembers:Toggle()
+        end
+    end },
+    { "Einstellungen", function()
+        if type(ns.UI.OpenSettings) == "function" then
+            ns.UI:OpenSettings()
+        end
+    end },
+}
+
+local function CloseMinimapMenu()
+    if minimapMenu then
+        minimapMenu:Hide()
+    end
+    if menuCatcher then
+        menuCatcher:Hide()
+    end
+end
+
+function ns.UI:ToggleMinimapMenu()
+    if minimapMenu and minimapMenu:IsShown() then
+        CloseMinimapMenu()
+        return
+    end
+    if not minimapMenu then
+        local tpl = BackdropTemplateMixin and "BackdropTemplate" or nil
+        minimapMenu = CreateFrame("Frame", nil, UIParent, tpl)
+        minimapMenu:SetFrameStrata("FULLSCREEN_DIALOG")
+        minimapMenu:SetClampedToScreen(true)
+        minimapMenu:SetSize(150, 8 + #MENU_ITEMS * 20)
+        if minimapMenu.SetBackdrop then
+            minimapMenu:SetBackdrop({
+                bgFile = "Interface\\Buttons\\WHITE8x8",
+                edgeFile = "Interface\\Buttons\\WHITE8x8",
+                edgeSize = 1,
+            })
+            minimapMenu:SetBackdropColor(0.07, 0.09, 0.09, 0.97)
+            minimapMenu:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.95)
+        end
+        for i, item in ipairs(MENU_ITEMS) do
+            local b = CreateFrame("Button", nil, minimapMenu)
+            b:SetSize(142, 20)
+            b:SetPoint("TOPLEFT", minimapMenu, "TOPLEFT", 4, -4 - (i - 1) * 20)
+            local hl = b:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints(b)
+            hl:SetColorTexture(1, 1, 1, 0.12)
+            local t = b:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+            t:SetPoint("LEFT", b, "LEFT", 6, 0)
+            t:SetText(item[1])
+            t:SetTextColor(0.87, 0.89, 0.83)
+            b:SetScript("OnClick", function()
+                CloseMinimapMenu()
+                item[2]()
+            end)
+        end
+        menuCatcher = CreateFrame("Button", nil, UIParent)
+        menuCatcher:SetAllPoints(UIParent)
+        menuCatcher:SetFrameStrata("FULLSCREEN")
+        menuCatcher:RegisterForClicks("AnyUp")
+        menuCatcher:SetScript("OnClick", CloseMinimapMenu)
+        menuCatcher:Hide()
+        minimapMenu:Hide()
+    end
+    minimapMenu:ClearAllPoints()
+    local x, y = GetCursorPosition()
+    local s = UIParent:GetEffectiveScale()
+    minimapMenu:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", x / s, y / s)
+    menuCatcher:Show()
+    minimapMenu:Show()
+end
+
 function ns.UI:UpdateMinimapButtonPosition()
     if not minimapButton or not Minimap then
         return
@@ -153,8 +229,8 @@ function ns.UI:InitMinimapButton()
         end
         if button == "LeftButton" and type(ns.UI.ToggleMainFrame) == "function" then
             ns.UI:ToggleMainFrame()
-        elseif button == "RightButton" and type(ns.UI.OpenSettings) == "function" then
-            ns.UI:OpenSettings()
+        elseif button == "RightButton" then
+            ns.UI:ToggleMinimapMenu()
         end
     end)
 
@@ -201,7 +277,7 @@ function ns.UI:InitMinimapButton()
         GameTooltip:ClearLines()
         GameTooltip:AddLine("Aeternum", 0.72, 0.77, 0.63)
         GameTooltip:AddLine("Linksklick: Fenster öffnen/schließen", 1, 1, 1)
-        GameTooltip:AddLine("Rechtsklick: Einstellungen öffnen", 1, 1, 1)
+        GameTooltip:AddLine("Rechtsklick: Menü", 1, 1, 1)
         GameTooltip:AddLine("Ziehen: Position am Minimap-Rand ändern", 0.80, 0.80, 0.80)
         GameTooltip:Show()
     end)
