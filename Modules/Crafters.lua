@@ -137,13 +137,14 @@ local selectedProfession = nil
 local searchQuery = ""
 local recipeFilter = nil
 local recipeChip
-local onlineCheckW, maxCheckW, searchBoxW
+local onlineCheckW, maxCheckW, recipesCheckW, searchBoxW
 local resetFiltersBtn
 local classFilter = nil
 local sortKey = nil
 local sortAsc = true
 local onlineOnly = false
 local maxSkillOnly = true
+local recipesOnly = false
 local lastRenderKey = nil
 local currentAvailWidth = 700
 
@@ -842,9 +843,11 @@ local function CollectFilteredEntries()
                 if ns.RecipeBook and type(ns.RecipeBook.CountKnownAll) == "function" then
                     recipeCount, bestCat = ns.RecipeBook:CountKnownAll(player.name)
                 end
-                player.recipeCount = recipeCount
-                player.recipeCategory = bestCat
-                results[#results + 1] = player
+                if not recipesOnly or (recipeCount or 0) > 0 then
+                    player.recipeCount = recipeCount
+                    player.recipeCategory = bestCat
+                    results[#results + 1] = player
+                end
             end
         end
     else
@@ -901,10 +904,12 @@ local function CollectFilteredEntries()
                         if ns.RecipeBook and type(ns.RecipeBook.CountKnownIn) == "function" then
                             recipeCount = ns.RecipeBook:CountKnownIn(entry.name, selectedProfession)
                         end
-                        player.recipeCount = recipeCount
-                        player.recipeCategory = RECIPEBOOK_PROFS[selectedProfession] and selectedProfession or nil
-                        players[entry.name] = player
-                        table.insert(results, player)
+                        if not recipesOnly or (recipeCount or 0) > 0 then
+                            player.recipeCount = recipeCount
+                            player.recipeCategory = RECIPEBOOK_PROFS[selectedProfession] and selectedProfession or nil
+                            players[entry.name] = player
+                            table.insert(results, player)
+                        end
                     end
                 end
             end
@@ -1000,6 +1005,7 @@ local function HasActiveCrafterFilters()
     return (searchQuery or "") ~= ""
         or onlineOnly
         or maxSkillOnly
+        or recipesOnly
         or classFilter ~= nil
         or selectedProfession ~= nil
         or recipeFilter ~= nil
@@ -1029,6 +1035,7 @@ local function RefreshList(resetScroll)
         searchQuery or "",
         onlineOnly and "1" or "0",
         maxSkillOnly and "1" or "0",
+        recipesOnly and "1" or "0",
         tostring(classFilter),
         tostring(sortKey) .. (sortAsc and "a" or "d"),
         layout.availWidth,
@@ -1187,7 +1194,7 @@ function ns.CraftersShowRecipe(id, category, name)
         profDropdown:SetValue(category)
     end
     searchQuery = ""
-    onlineOnly, maxSkillOnly, classFilter = false, false, nil
+    onlineOnly, maxSkillOnly, recipesOnly, classFilter = false, false, false, nil
     if searchBoxW then
         searchBoxW:SetText("")
         searchBoxW:ClearFocus()
@@ -1197,6 +1204,9 @@ function ns.CraftersShowRecipe(id, category, name)
     end
     if maxCheckW then
         maxCheckW:SetChecked(false)
+    end
+    if recipesCheckW then
+        recipesCheckW:SetChecked(false)
     end
     if classDropdown and type(classDropdown.SetValue) == "function" then
         classDropdown:SetValue(nil)
@@ -1563,6 +1573,7 @@ local function Build(parent)
 
     onlineOnly = ns:GetFilter("crafters", "online", false)
     maxSkillOnly = ns:GetFilter("crafters", "maxSkill", true)
+    recipesOnly = ns:GetFilter("crafters", "recipesOnly", false)
 
     local onlineCheck = CreateFrame("CheckButton", "AeternumCraftersOnlineOnlyCheck", parent, "UICheckButtonTemplate")
     onlineCheck:SetSize(24, 24)
@@ -1609,12 +1620,29 @@ local function Build(parent)
         RefreshList(true)
     end)
 
+    local recipesCheck = CreateFrame("CheckButton", "AeternumCraftersRecipesOnlyCheck", parent, "UICheckButtonTemplate")
+    recipesCheck:SetSize(24, 24)
+    recipesCheck:SetPoint("LEFT", maxLabel, "RIGHT", 8, 0)
+    recipesCheck:SetChecked(recipesOnly)
+    recipesCheckW = recipesCheck
+
+    local recipesLabel = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    recipesLabel:SetPoint("LEFT", recipesCheck, "RIGHT", 2, 0)
+    recipesLabel:SetText("Nur mit Rezepten")
+    recipesLabel:SetTextColor(0.87, 0.89, 0.83)
+
+    recipesCheck:SetScript("OnClick", function(self)
+        recipesOnly = self:GetChecked() and true or false
+        ns:SetFilter("crafters", "recipesOnly", recipesOnly)
+        RefreshList(true)
+    end)
+
     classDropdown = ns.UI:CreateClassDropdown(parent, 124, classFilter, function(token)
         classFilter = token
         ns:SetFilterString("crafters", "class", token)
         RefreshList(true)
     end)
-    classDropdown:SetPoint("LEFT", maxLabel, "RIGHT", 8, 0)
+    classDropdown:SetPoint("LEFT", recipesLabel, "RIGHT", 8, 0)
 
     profDropdown = CreateProfessionDropdown(parent, 160, selectedProfession, function(key)
         selectedProfession = key
@@ -1637,6 +1665,9 @@ local function Build(parent)
         maxSkillOnly = false
         maxCheck:SetChecked(false)
         ns:SetFilter("crafters", "maxSkill", false)
+        recipesOnly = false
+        recipesCheck:SetChecked(false)
+        ns:SetFilter("crafters", "recipesOnly", false)
         selectedProfession = nil
         ns:SetFilterString("crafters", "profession", "all")
         if profDropdown and type(profDropdown.SetValue) == "function" then
@@ -1861,9 +1892,10 @@ local function Build(parent)
         searchBox:SetText("")
         searchBox:ClearFocus()
         placeholder:Show()
-        onlineOnly, maxSkillOnly = false, true
+        onlineOnly, maxSkillOnly, recipesOnly = false, true, false
         onlineCheck:SetChecked(false)
         maxCheck:SetChecked(true)
+        recipesCheck:SetChecked(false)
         selectedProfession = nil
         recipeFilter = nil
         ns:SetFilterString("crafters", "profession", "all")

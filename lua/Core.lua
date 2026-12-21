@@ -539,6 +539,9 @@ function ns:Init()
     if self.Planner and type(self.Planner.Init) == "function" then
         self.Planner:Init()
     end
+    if self.ZoneMembers and type(self.ZoneMembers.Init) == "function" then
+        self.ZoneMembers:Init()
+    end
 
     table.sort(self.Modules, function(a, b)
         if a.order ~= b.order then

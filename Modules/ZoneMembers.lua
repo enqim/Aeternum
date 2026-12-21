@@ -307,12 +307,18 @@ local function UpdateStatusButton()
 end
 
 local function SendStatus()
+    if not ns.initialized then
+        return
+    end
     if ns.Sync and type(ns.Sync.Enqueue) == "function" and type(IsInGuild) == "function" and IsInGuild() then
         ns.Sync:Enqueue(MSG .. "|S|" .. OwnStatus(), "GUILD")
     end
 end
 
 local function SendQuery()
+    if not ns.initialized then
+        return
+    end
     local now = type(GetTime) == "function" and GetTime() or 0
     if now - lastQuery < QUERY_GAP then
         return
@@ -325,6 +331,9 @@ end
 
 -- Nachrichten anderer Addon-Nutzer: Status setzen, Anfrage beantworten (nur wer einen Status hat)
 local function OnMessage(parts, channel, sender)
+    if not ns.initialized then
+        return
+    end
     if channel ~= "GUILD" or type(sender) ~= "string" or sender == "" then
         return
     end
@@ -1092,6 +1101,14 @@ end
 
 -- Nach Ladebildschirm: in Instanzen ausblenden, draußen wieder einblenden
 local function Sync()
+    if not ns.initialized then
+        if frame and frame:IsShown() then
+            autoHiding = true
+            frame:Hide()
+            autoHiding = false
+        end
+        return
+    end
     if type(AeternumDB) ~= "table" or not AeternumDB.zoneListOpen then
         return
     end
@@ -1112,7 +1129,7 @@ local function Sync()
 end
 
 function ZM:SetAuto(on)
-    if type(AeternumDB) ~= "table" then
+    if not ns.initialized or type(AeternumDB) ~= "table" then
         return
     end
     if on then
@@ -1124,9 +1141,14 @@ function ZM:SetAuto(on)
     end
 end
 
--- Erster Ladebildschirm der Sitzung: bei "automatisch anzeigen" Fenster einschalten, eigenen Status senden
+-- Erster Ladebildschirm der Sitzung: bei "automatisch anzeigen" Fenster einschalten, eigenen Status senden.
+-- Erst nach bestandener Gildenprüfung (ns:Init -> ZM:Init) aktiv; auf Nicht-Gilden-Charakteren bleibt alles aus.
 local sessionStarted = false
+local enteredWorld = false
 local function OnEnteringWorld()
+    if not ns.initialized then
+        return
+    end
     if not sessionStarted then
         sessionStarted = true
         if ZM:GetAuto() and type(AeternumDB) == "table" then
@@ -1139,9 +1161,20 @@ local function OnEnteringWorld()
     Sync()
 end
 
+function ZM:Init()
+    if enteredWorld then
+        OnEnteringWorld()
+    end
+end
+
 ctl = CreateFrame("Frame")
 ctl:RegisterEvent("PLAYER_ENTERING_WORLD")
-ctl:SetScript("OnEvent", OnEnteringWorld)
+ctl:SetScript("OnEvent", function()
+    enteredWorld = true
+    if ns.initialized then
+        OnEnteringWorld()
+    end
+end)
 
 function ZM:GetRows()
     return VisibleRows()
@@ -1163,6 +1196,9 @@ function ZM:SetRows(n)
 end
 
 function ZM:Toggle()
+    if not ns.initialized then
+        return
+    end
     Build()
     if frame:IsShown() then
         frame:Hide() -- OnHide setzt "nicht gewünscht"

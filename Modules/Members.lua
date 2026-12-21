@@ -357,7 +357,7 @@ local function RefreshOwnProfileUI(forceDiscord)
         end
     end
 
-    -- Berufe des Mains (aus den Handwerker-Daten der Gilde), mit Anzahl der bekannten Rezepte
+    -- Berufe des Mains (aus den Handwerker-Daten der Gilde), mit Skill-Level in Klammern
     if P.profLines then
         local lines = {}
         local entries = ns.Professions and type(ns.Professions.GetEntries) == "function" and ns.Professions:GetEntries() or nil
@@ -368,12 +368,8 @@ local function RefreshOwnProfileUI(forceDiscord)
                     if e.name == resolvedMain or e.name == mainName then
                         local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[key] or nil
                         local label = (meta and meta.label) or key
-                        local count = 0
-                        if ns.RecipeBook and type(ns.RecipeBook.CountKnownIn) == "function" then
-                            count = ns.RecipeBook:CountKnownIn(e.name, key) or 0
-                        end
-                        local hasList = type(ns.Recipes) == "table" and type(ns.Recipes[key]) == "table"
-                        lines[#lines + 1] = { label = label, count = count, hasList = hasList }
+                        local skill = tonumber(e.skill) or 0
+                        lines[#lines + 1] = { label = label, skill = skill }
                         break
                     end
                 end
@@ -384,8 +380,8 @@ local function RefreshOwnProfileUI(forceDiscord)
         end)
         local texts = {}
         for _, l in ipairs(lines) do
-            -- Anzahl der Rezepte (0, wenn keine eingetragen sind); Berufe ohne Rezeptliste im Addon ohne Zahl
-            texts[#texts + 1] = l.hasList and string.format("%s (%d)", l.label, l.count) or l.label
+            -- Skill-Level in Klammern; ohne Zahl, falls Skill unbekannt oder 0 ist
+            texts[#texts + 1] = l.skill > 0 and string.format("%s (%d)", l.label, l.skill) or l.label
         end
         if #texts == 0 then
             texts[1] = "-"
