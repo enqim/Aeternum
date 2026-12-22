@@ -8,6 +8,12 @@ local DEFAULT_ANGLE = 225
 
 local minimapButton
 local isDragging = false
+local usingLDBIcon = false
+local ldbIconRef = nil
+
+local function IsManagedByCollector()
+    return minimapButton ~= nil and minimapButton:GetParent() ~= Minimap
+end
 
 local MINIMAP_SHAPES = {
     ["ROUND"] = { true, true, true, true },
@@ -108,7 +114,16 @@ function ns.UI:ToggleMinimapMenu()
 end
 
 function ns.UI:UpdateMinimapButtonPosition()
-    if not minimapButton or not Minimap then
+    if usingLDBIcon and ldbIconRef then
+        if type(AeternumDB) == "table" then
+            AeternumDB.minimap = type(AeternumDB.minimap) == "table" and AeternumDB.minimap or {}
+            AeternumDB.minimap.minimapPos = (type(AeternumDB.minimapAngle) == "number") and AeternumDB.minimapAngle or DEFAULT_ANGLE
+            AeternumDB.minimap.hide = false
+            pcall(ldbIconRef.Refresh, ldbIconRef, "Aeternum", AeternumDB.minimap)
+        end
+        return
+    end
+    if not minimapButton or not Minimap or IsManagedByCollector() then
         return
     end
 
@@ -173,6 +188,30 @@ function ns.UI:SetMinimapBadge(n)
     ApplyBadge()
 end
 
+local function AttachBadge(parentBtn)
+    if not parentBtn then
+        return
+    end
+    if not badgeFrame then
+        badgeFrame = CreateFrame("Frame", nil, parentBtn)
+        badgeFrame:SetSize(18, 18)
+        badgeFrame:EnableMouse(false)
+        local badgeBg = badgeFrame:CreateTexture(nil, "ARTWORK")
+        badgeBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+        badgeBg:SetAllPoints(badgeFrame)
+        badgeBg:SetVertexColor(0.85, 0.12, 0.10, 1)
+        badgeText = badgeFrame:CreateFontString(nil, "OVERLAY", "AeternumGameFontNormalSmall")
+        badgeText:SetPoint("CENTER", badgeFrame, "CENTER", 0, 0)
+        badgeText:SetTextColor(1, 1, 1)
+    else
+        badgeFrame:SetParent(parentBtn)
+    end
+    badgeFrame:SetFrameLevel((parentBtn:GetFrameLevel() or 8) + 5)
+    badgeFrame:ClearAllPoints()
+    badgeFrame:SetPoint("TOPRIGHT", parentBtn, "TOPRIGHT", 3, 3)
+    ApplyBadge()
+end
+
 function ns.UI:InitMinimapButton()
     if minimapButton then
         return minimapButton
@@ -181,8 +220,66 @@ function ns.UI:InitMinimapButton()
         return nil
     end
 
+    -- Bevorzugt LibDataBroker-1.1 + LibDBIcon-1.0 nutzen, falls durch andere Addons/Sammler geladen
+    local libStub = _G.LibStub
+    if type(libStub) == "function" or (type(libStub) == "table" and type(libStub.GetLibrary) == "function") then
+        local okLDB, ldb = pcall(libStub, "LibDataBroker-1.1", true)
+        local okIcon, ldbIcon = pcall(libStub, "LibDBIcon-1.0", true)
+        if okLDB and ldb and okIcon and ldbIcon and type(ldbIcon.Register) == "function" then
+            if type(AeternumDB) ~= "table" then
+                AeternumDB = {}
+            end
+            if type(AeternumDB.minimap) ~= "table" then
+                AeternumDB.minimap = {}
+            end
+            if type(AeternumDB.minimap.minimapPos) ~= "number" then
+                AeternumDB.minimap.minimapPos = (type(AeternumDB.minimapAngle) == "number") and AeternumDB.minimapAngle or DEFAULT_ANGLE
+            end
+            local dataObj = type(ldb.GetDataObjectByName) == "function" and ldb:GetDataObjectByName("Aeternum") or nil
+            if not dataObj and type(ldb.NewDataObject) == "function" then
+                dataObj = ldb:NewDataObject("Aeternum", {
+                    type = "launcher",
+                    text = "Aeternum",
+                    icon = "Interface\\AddOns\\Aeternum\\Media\\Logo.tga",
+                    OnClick = function(_, button)
+                        if button == "LeftButton" and type(ns.UI.ToggleMainFrame) == "function" then
+                            ns.UI:ToggleMainFrame()
+                        elseif button == "RightButton" then
+                            ns.UI:ToggleMinimapMenu()
+                        end
+                    end,
+                    OnTooltipShow = function(tt)
+                        if not tt then
+                            return
+                        end
+                        tt:AddLine("Aeternum", 0.72, 0.77, 0.63)
+                        tt:AddLine("Linksklick: Fenster öffnen/schließen", 1, 1, 1)
+                        tt:AddLine("Rechtsklick: Menü", 1, 1, 1)
+                        tt:AddLine("Ziehen: Position am Minimap-Rand ändern", 0.80, 0.80, 0.80)
+                    end,
+                })
+            end
+            if dataObj then
+                local isReg = (type(ldbIcon.IsRegistered) == "function") and ldbIcon:IsRegistered("Aeternum") or false
+                if not isReg then
+                    pcall(ldbIcon.Register, ldbIcon, "Aeternum", dataObj, AeternumDB.minimap)
+                end
+                local btn = (type(ldbIcon.GetMinimapButton) == "function" and ldbIcon:GetMinimapButton("Aeternum"))
+                    or _G["LibDBIcon10_Aeternum"]
+                if btn then
+                    usingLDBIcon = true
+                    ldbIconRef = ldbIcon
+                    minimapButton = btn
+                    AttachBadge(btn)
+                    return minimapButton
+                end
+            end
+        end
+    end
+
+    -- Fallback ohne LibDBIcon: Standard-LibDBIcon-Geometrie & Sammler-Schutz
     minimapButton = CreateFrame("Button", BUTTON_NAME, Minimap)
-    minimapButton:SetSize(32, 32)
+    minimapButton:SetSize(31, 31)
     minimapButton:SetFrameStrata("MEDIUM")
     minimapButton:SetFrameLevel(8)
     minimapButton:EnableMouse(true)
@@ -191,41 +288,34 @@ function ns.UI:InitMinimapButton()
 
     local background = minimapButton:CreateTexture(nil, "BACKGROUND")
     background:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
-    background:SetSize(20, 20)
-    background:SetPoint("CENTER", minimapButton, "CENTER", 0, 0)
+    background:SetSize(25, 25)
+    background:SetPoint("TOPLEFT", minimapButton, "TOPLEFT", 2, -4)
     background:SetVertexColor(0, 0, 0, 0.7)
 
     local icon = minimapButton:CreateTexture(nil, "ARTWORK")
     icon:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Logo.tga")
-    icon:SetSize(20, 20)
-    icon:SetPoint("CENTER", minimapButton, "CENTER", 0, 0)
+    icon:SetSize(18, 18)
+    icon:SetPoint("CENTER", minimapButton, "CENTER", 0, 1)
 
     local border = minimapButton:CreateTexture(nil, "OVERLAY")
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     border:SetSize(53, 53)
     border:SetPoint("TOPLEFT", minimapButton, "TOPLEFT", 0, 0)
 
-    badgeFrame = CreateFrame("Frame", nil, minimapButton)
-    badgeFrame:SetSize(18, 18)
-    badgeFrame:SetFrameLevel(minimapButton:GetFrameLevel() + 5)
-    badgeFrame:SetPoint("TOPRIGHT", minimapButton, "TOPRIGHT", 3, 3)
-    local badgeBg = badgeFrame:CreateTexture(nil, "ARTWORK")
-    badgeBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
-    badgeBg:SetAllPoints(badgeFrame)
-    badgeBg:SetVertexColor(0.85, 0.12, 0.10, 1)
-    badgeText = badgeFrame:CreateFontString(nil, "OVERLAY", "AeternumGameFontNormalSmall")
-    badgeText:SetPoint("CENTER", badgeFrame, "CENTER", 0, 0)
-    badgeText:SetTextColor(1, 1, 1)
-    ApplyBadge()
+    minimapButton.icon = icon
+    minimapButton.background = background
+    minimapButton.border = border
+
+    AttachBadge(minimapButton)
 
     minimapButton:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", "ADD")
 
     minimapButton:SetScript("OnMouseDown", function()
-        icon:SetPoint("CENTER", minimapButton, "CENTER", 1, -1)
+        icon:SetPoint("CENTER", minimapButton, "CENTER", 1, 0)
     end)
 
     minimapButton:SetScript("OnMouseUp", function()
-        icon:SetPoint("CENTER", minimapButton, "CENTER", 0, 0)
+        icon:SetPoint("CENTER", minimapButton, "CENTER", 0, 1)
     end)
 
     minimapButton:SetScript("OnClick", function(_, button)
@@ -240,6 +330,9 @@ function ns.UI:InitMinimapButton()
     end)
 
     minimapButton:SetScript("OnDragStart", function(self)
+        if IsManagedByCollector() then
+            return
+        end
         isDragging = true
         if GameTooltip then
             GameTooltip:Hide()
@@ -271,7 +364,7 @@ function ns.UI:InitMinimapButton()
     minimapButton:SetScript("OnDragStop", function(self)
         self:SetScript("OnUpdate", nil)
         isDragging = false
-        icon:SetPoint("CENTER", minimapButton, "CENTER", 0, 0)
+        icon:SetPoint("CENTER", minimapButton, "CENTER", 0, 1)
     end)
 
     minimapButton:SetScript("OnEnter", function(self)

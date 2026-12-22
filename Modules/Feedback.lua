@@ -892,6 +892,131 @@ function FB.OpenReply(th)
 end
 
 -- ---------------------------------------------------------------------------------------------
+-- Text kopieren (Popup mit markierbarer EditBox)
+-- ---------------------------------------------------------------------------------------------
+
+local function StripColorCodes(s)
+    s = tostring(s or "")
+    s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    return s
+end
+
+local function FormatThreadPlain(cur)
+    if not cur then
+        return ""
+    end
+    local lines = { "Titel: " .. StripColorCodes(cur.title or ""), "" }
+    for _, m in ipairs(cur.msgs or {}) do
+        lines[#lines + 1] = string.format("%s (%s):", StripColorCodes(m.by or ""), date("%d.%m.%Y %H:%M", m.t or 0))
+        lines[#lines + 1] = StripColorCodes(m.text or "")
+        lines[#lines + 1] = ""
+    end
+    return (table.concat(lines, "\n"):gsub("\n+$", ""))
+end
+
+local function ShowCopy(cur)
+    if not cur then
+        return
+    end
+    local f = ui.copyFrame
+    if not f then
+        f = CreateFrame("Frame", "AeternumFeedbackCopy", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        f:SetSize(460, 360)
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+        f:SetFrameStrata("DIALOG")
+        f:SetFrameLevel(35)
+        f:SetClampedToScreen(true)
+        f:EnableMouse(true)
+        f:SetMovable(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+        f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        Backdrop(f, 0.09, 0.11, 0.10, 0.98)
+
+        local heading = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+        heading:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -16)
+        heading:SetText("Text kopieren")
+        ns.UI:SetActiveColor(heading)
+
+        local hint = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        hint:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -4)
+        hint:SetPoint("RIGHT", f, "RIGHT", -18, 0)
+        hint:SetJustifyH("LEFT")
+        hint:SetTextColor(0.75, 0.78, 0.70)
+        hint:SetText("Drücke Strg+C zum Kopieren oder markiere einen Teil des Textes.")
+
+        local boxFrame = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        boxFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -62)
+        boxFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 54)
+        Backdrop(boxFrame, 0.05, 0.06, 0.06, 1)
+
+        local sf = CreateFrame("ScrollFrame", "AeternumFeedbackCopyScroll", boxFrame, "UIPanelScrollFrameTemplate")
+        sf:SetPoint("TOPLEFT", boxFrame, "TOPLEFT", 6, -6)
+        sf:SetPoint("BOTTOMRIGHT", boxFrame, "BOTTOMRIGHT", -26, 6)
+
+        local edit = CreateFrame("EditBox", nil, sf)
+        edit:SetMultiLine(true)
+        edit:SetAutoFocus(false)
+        edit:SetFontObject(ChatFontNormal or AeternumGameFontHighlight)
+        edit:SetWidth(404)
+        edit:SetHeight(220)
+        edit:SetScript("OnEscapePressed", function() f:Hide() end)
+        edit:SetScript("OnTextChanged", function(self, userInput)
+            if userInput and f.plainText ~= nil then
+                self:SetText(f.plainText)
+                self:HighlightText()
+            end
+        end)
+        sf:SetScrollChild(edit)
+        sf:EnableMouse(true)
+        sf:SetScript("OnMouseDown", function() edit:SetFocus() end)
+        sf:SetScript("OnSizeChanged", function(_, w)
+            if type(w) == "number" and w > 0 then
+                edit:SetWidth(w - 4)
+            end
+        end)
+        f.edit = edit
+
+        local selAll = ns.UI.CreateButton(f, "Alles markieren", 140, 26)
+        selAll:SetPoint("BOTTOMRIGHT", f, "BOTTOM", -8, 16)
+        selAll:SetScript("OnClick", function()
+            edit:SetFocus()
+            edit:HighlightText()
+        end)
+
+        local closeBtn = ns.UI.CreateButton(f, "Schließen", 110, 26)
+        closeBtn:SetLook("plain")
+        closeBtn:SetPoint("BOTTOMLEFT", f, "BOTTOM", 8, 16)
+        closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+        f:SetScript("OnHide", function()
+            edit:ClearFocus()
+        end)
+        if type(UISpecialFrames) == "table" then
+            table.insert(UISpecialFrames, "AeternumFeedbackCopy")
+        end
+        ui.copyFrame = f
+    end
+
+    local plain = FormatThreadPlain(cur)
+    f.plainText = plain
+    f.edit:SetText(plain)
+    f.edit:SetCursorPosition(0)
+    f:Show()
+    f:Raise()
+    f.edit:SetFocus()
+    f.edit:HighlightText()
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(0.02, function()
+            if f:IsShown() then
+                f.edit:SetFocus()
+                f.edit:HighlightText()
+            end
+        end)
+    end
+end
+
+-- ---------------------------------------------------------------------------------------------
 -- Support (Modul)
 -- ---------------------------------------------------------------------------------------------
 
@@ -987,6 +1112,20 @@ local function Build(parent)
     ui.dEmpty:SetPoint("CENTER", detail, "CENTER", 0, 0)
     ui.dEmpty:SetText("Nachricht auswählen.")
 
+    ui.copy = ns.UI.CreateButton(detail, "Kopieren", 110, 26)
+    ui.copy:SetLook("plain")
+    ui.copy:SetPoint("BOTTOMLEFT", detail, "BOTTOMLEFT", 12, 12)
+    ui.copy:SetScript("OnClick", function()
+        if not ui.sel then
+            return
+        end
+        for _, t in ipairs(Threads()) do
+            if t.th == ui.sel then
+                ShowCopy(t)
+                return
+            end
+        end
+    end)
     ui.reply = ns.UI.CreateButton(detail, "Antworten", 130, 26)
     ui.reply:SetPoint("BOTTOMRIGHT", detail, "BOTTOMRIGHT", -12, 12)
     ui.reply:SetScript("OnClick", function()
@@ -1116,7 +1255,7 @@ local function Build(parent)
         if not cur then
             ui.sel = nil
         end
-        for _, w in ipairs({ ui.dTitle, ui.dMeta, ui.line, ui.bodyScroll, ui.reply }) do
+        for _, w in ipairs({ ui.dTitle, ui.dMeta, ui.line, ui.bodyScroll, ui.reply, ui.copy }) do
             w:SetShown(cur and true or false)
         end
         ui.del:SetShown(cur and CanSee(own, cur.to) and true or false)
