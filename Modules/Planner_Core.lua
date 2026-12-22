@@ -1528,7 +1528,7 @@ local function LeaderAuthorized(raid, ed, channel, from)
     return ed == from
 end
 
-local function OnMessage(parts, channel, shortSender)
+local function OnMessage(parts, channel, shortSender, fullSender)
     local op = parts[2]
     local from = ns:ResolveGuildMemberName(shortSender) or shortSender
     local changed = false
@@ -1629,9 +1629,10 @@ local function OnMessage(parts, channel, shortSender)
         if from ~= OwnName() and (CountRaids() > 0 or #RP.GetAllTeams() > 0) and (S.lastReply[from] or 0) + 90 < Now() then
             S.lastReply[from] = Now()
             local delay = 2 + math.random() * 10
+            local replyTarget = (type(fullSender) == "string" and fullSender ~= "") and fullSender or from
             if ns.Sync and ns.Sync.After then
                 ns.Sync:After(delay, function()
-                    SendAll(from)
+                    SendAll(replyTarget)
                 end)
             end
         end

@@ -262,17 +262,69 @@ local function SerializeProfile(profileId, profile)
     return header .. table.concat(twinkParts, ",")
 end
 
+local recentWhisperTargets = {}
+local recentOfflineTargets = {}
+local whisperFilterInstalled = false
+
+local function PurgeWhisperQueueFor(name)
+    local short = ns:StripRealm(name)
+    local i = 1
+    while i <= #sendQueue do
+        local entry = sendQueue[i]
+        if entry.channel == "WHISPER" and (entry.target == name or (short ~= "" and ns:StripRealm(entry.target) == short)) then
+            table.remove(sendQueue, i)
+        else
+            i = i + 1
+        end
+    end
+end
+
+local function IsWhisperTargetOnline(target)
+    local now = type(GetTime) == "function" and GetTime() or 0
+    local short = ns:StripRealm(target)
+    if (recentOfflineTargets[target] or 0) > now or (short ~= "" and (recentOfflineTargets[short] or 0) > now) then
+        return false
+    end
+    local roster = type(ns.GetRoster) == "function" and ns:GetRoster(30) or nil
+    if not roster or not roster.loaded or type(roster.online) ~= "table" then
+        return true
+    end
+    local resolved = (type(ns.ResolveGuildMemberName) == "function" and ns:ResolveGuildMemberName(short)) or short
+    return roster.online[resolved] == true or roster.online[short] == true
+end
+
+local function SendRawChecked(message, channel, target)
+    if channel == "WHISPER" then
+        if not IsWhisperTargetOnline(target) then
+            return false
+        end
+        local exp = (type(GetTime) == "function" and GetTime() or 0) + 4
+        recentWhisperTargets[target] = exp
+        local short = ns:StripRealm(target)
+        if short ~= "" then
+            recentWhisperTargets[short] = exp
+        end
+    end
+    RawSendAddonMessage(PREFIX, message, channel, target)
+    return true
+end
+
 local function OnDriverUpdate(self, elapsed)
     if sendCooldown > 0 then
         sendCooldown = sendCooldown - elapsed
     end
 
     if sendCooldown <= 0 then
-        if #sendQueue > 0 then
+        local sent = false
+        while #sendQueue > 0 do
             local nextMsg = table.remove(sendQueue, 1)
-            RawSendAddonMessage(PREFIX, nextMsg.message, nextMsg.channel, nextMsg.target)
-            sendCooldown = SEND_INTERVAL
-        else
+            if SendRawChecked(nextMsg.message, nextMsg.channel, nextMsg.target) then
+                sendCooldown = SEND_INTERVAL
+                sent = true
+                break
+            end
+        end
+        if not sent then
             sendCooldown = 0
         end
     end
@@ -327,10 +379,14 @@ local function EnqueueMessage(message, channel, target)
     if channel == "WHISPER" and (type(target) ~= "string" or target == "") then
         return
     end
+    if channel == "WHISPER" and not IsWhisperTargetOnline(target) then
+        return
+    end
 
     if sendCooldown <= 0 and #sendQueue == 0 then
-        RawSendAddonMessage(PREFIX, message, channel, target)
-        sendCooldown = SEND_INTERVAL
+        if SendRawChecked(message, channel, target) then
+            sendCooldown = SEND_INTERVAL
+        end
     else
         table.insert(sendQueue, {
             message = message,
@@ -464,6 +520,8 @@ local function OnAddonMessage(prefix, message, channel, sender)
     if shortSender == "" or shortSender == playerName or (basePlayerName ~= "" and shortSender == basePlayerName) then
         return
     end
+    recentOfflineTargets[shortSender] = nil
+    recentOfflineTargets[sender] = nil
 
     if channel == "WHISPER" and not ns:IsGuildMember(shortSender) then
         return
@@ -974,6 +1032,10 @@ local function ScheduleDiscordClaim(targetShort, targetFull, peerVer)
         end
         pendingClaims[targetShort] = nil
 
+        if not IsWhisperTargetOnline(claim.targetFull) then
+            return
+        end
+
         local curVer = GetLocalDiscordVersion()
         if curVer <= peerVer then
             return
@@ -1320,6 +1382,38 @@ function ns.Sync:Init()
     local importedDiscord = self:ImportLocalDiscordData(false)
 
     RegisterPrefix(PREFIX)
+
+    if not whisperFilterInstalled and type(ChatFrame_AddMessageEventFilter) == "function" and type(ERR_CHAT_PLAYER_NOT_FOUND_S) == "string" then
+        whisperFilterInstalled = true
+        local pattern = "^" .. ERR_CHAT_PLAYER_NOT_FOUND_S:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%%%s", "(.+)") .. "$"
+        ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, msg)
+            if next(recentWhisperTargets) == nil or type(msg) ~= "string" then
+                return false
+            end
+            local name = msg:match(pattern)
+            if not name then
+                return false
+            end
+            local now = type(GetTime) == "function" and GetTime() or 0
+            local matched = false
+            local short = ns:StripRealm(name)
+            for k, exp in pairs(recentWhisperTargets) do
+                if exp < now then
+                    recentWhisperTargets[k] = nil
+                elseif k == name or (short ~= "" and k == short) then
+                    matched = true
+                end
+            end
+            if matched then
+                recentOfflineTargets[name] = now + 30
+                if short ~= "" then
+                    recentOfflineTargets[short] = now + 30
+                end
+                PurgeWhisperQueueFor(name)
+            end
+            return matched
+        end)
+    end
 
     driverFrame = CreateFrame("Frame")
     eventFrame = CreateFrame("Frame")
