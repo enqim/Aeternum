@@ -15,31 +15,33 @@ local BG_DARKEN = 0.77 -- Abdunkelung des Hintergrunds (0 = keine, 1 = schwarz)
 local MODEL_AMBIENT = 1.0 -- Helligkeit des 3D-Modells (Umgebungslicht, 0..1)
 local MODEL_DIRECT = 0.9 -- gerichtetes Licht auf das Modell (0..1)
 
--- Slots wie im Charakterfenster. key = Schlüssel in BiS_Enchants.lua (nil = es gibt dort keine Verzauberung).
+-- Slots wie im Charakterfenster.
+-- key = Schlüssel in BiS_Enchants.lua (nil = keine Verzauberung).
+-- gearKey = Schlüssel in BiS_Gear.lua (nil = kein Gear-Slot).
 local LEFT_SLOTS = {
-    { key = "head",      token = "HeadSlot",     label = "Kopf" },
-    { key = "neck",      token = "NeckSlot",     label = "Hals" },
-    { key = "shoulders", token = "ShoulderSlot", label = "Schultern" },
-    { key = "back",      token = "BackSlot",     label = "Rücken" },
-    { key = "chest",     token = "ChestSlot",    label = "Brust" },
-    { key = nil,         token = "ShirtSlot",    label = "Hemd" },
-    { key = nil,         token = "TabardSlot",   label = "Wappenrock" },
-    { key = "wrists",    token = "WristSlot",    label = "Handgelenke" },
+    { key = "head",      gearKey = "head",      token = "HeadSlot",     label = "Kopf" },
+    { key = "neck",      gearKey = "neck",      token = "NeckSlot",     label = "Hals" },
+    { key = "shoulders", gearKey = "shoulders", token = "ShoulderSlot", label = "Schultern" },
+    { key = "back",      gearKey = "back",      token = "BackSlot",     label = "Rücken" },
+    { key = "chest",     gearKey = "chest",     token = "ChestSlot",    label = "Brust" },
+    { key = nil,         gearKey = nil,         token = "ShirtSlot",    label = "Hemd" },
+    { key = nil,         gearKey = nil,         token = "TabardSlot",   label = "Wappenrock" },
+    { key = "wrists",    gearKey = "wrists",    token = "WristSlot",    label = "Handgelenke" },
 }
 local RIGHT_SLOTS = {
-    { key = "hands",   token = "HandsSlot",    label = "Hände" },
-    { key = nil,       token = "WaistSlot",    label = "Taille" },
-    { key = "legs",    token = "LegsSlot",     label = "Beine" },
-    { key = "feet",    token = "FeetSlot",     label = "Füße" },
-    { key = nil,       token = "Finger0Slot",  label = "Ring 1" },
-    { key = nil,       token = "Finger1Slot",  label = "Ring 2" },
-    { key = nil,       token = "Trinket0Slot", label = "Schmuck 1" },
-    { key = nil,       token = "Trinket1Slot", label = "Schmuck 2" },
+    { key = "hands",   gearKey = "hands",    token = "HandsSlot",    label = "Hände" },
+    { key = nil,       gearKey = "waist",    token = "WaistSlot",    label = "Taille" },
+    { key = "legs",    gearKey = "legs",     token = "LegsSlot",     label = "Beine" },
+    { key = "feet",    gearKey = "feet",     token = "FeetSlot",     label = "Füße" },
+    { key = nil,       gearKey = "finger1",  token = "Finger0Slot",  label = "Ring 1" },
+    { key = nil,       gearKey = "finger2",  token = "Finger1Slot",  label = "Ring 2" },
+    { key = nil,       gearKey = "trinket1", token = "Trinket0Slot", label = "Schmuck 1" },
+    { key = nil,       gearKey = "trinket2", token = "Trinket1Slot", label = "Schmuck 2" },
 }
 local BOTTOM_SLOTS = {
-    { key = "weapon", token = "MainHandSlot",      label = "Waffe" },
-    { key = "shield", token = "SecondaryHandSlot", label = "Schild / Nebenhand" },
-    { key = "ranged",  token = "RangedSlot",        label = "Fernkampf" },
+    { key = "weapon", gearKey = "mainhand", token = "MainHandSlot",      label = "Waffe" },
+    { key = "shield", gearKey = "offhand",  token = "SecondaryHandSlot", label = "Schild / Nebenhand" },
+    { key = "ranged", gearKey = "ranged",   token = "RangedSlot",        label = "Fernkampf" },
 }
 
 local SOURCE_LABEL = {
@@ -67,8 +69,11 @@ local SetupModelControls, ApplyBackground
 local slotButtons = {}
 local rowPool = {}
 local classDropdown
-local consumableMode = false
-local consBtn, enchTab, consHeaders, consEmpty = nil, nil, {}, {}
+local activeTab = "enchants" -- "gear", "enchants", "consumables"
+local selectedPhase = "preraid"
+local gearTab, consBtn, enchTab, consHeaders, consEmpty = nil, nil, nil, {}, {}
+local phaseHost
+local phaseButtons = {}
 local consRows = { {}, {}, {} }
 local specButtons = {}
 local headingText, subText, emptyText
@@ -156,6 +161,63 @@ local function GetChoices(slotKey)
     return nil
 end
 
+local function GetGearChoices(slotDef)
+    if not slotDef or not slotDef.gearKey or not selectedClass or not selectedSpec then
+        return nil
+    end
+    local gData = type(ns.BiSGear) == "table" and ns.BiSGear[selectedClass] or nil
+    local sData = type(gData) == "table" and gData[selectedSpec] or nil
+    local pData = type(sData) == "table" and sData[selectedPhase] or nil
+    local list = type(pData) == "table" and pData[slotDef.gearKey] or nil
+    if type(list) == "table" and #list > 0 then
+        return list
+    end
+    return nil
+end
+
+local function GearItemInfo(id)
+    local meta = type(ns.BiSGearItems) == "table" and ns.BiSGearItems[id] or nil
+    local name = meta and meta.nameDE or nil
+    local qual = meta and meta.qual or nil
+    if (not name or not qual) and type(GetItemInfo) == "function" then
+        local ok, gName, _, gQual = pcall(GetItemInfo, id)
+        if ok then
+            name = name or gName
+            qual = qual or gQual
+        end
+    end
+    return name or ("ID " .. tostring(id)), qual
+end
+
+local function QualityRGB(qual)
+    if qual == 2 then
+        return 0.12, 1.00, 0.00
+    elseif qual == 3 then
+        return 0.25, 0.65, 1.00
+    elseif qual == 4 then
+        return 0.78, 0.42, 1.00
+    elseif qual == 5 then
+        return 1.00, 0.50, 0.00
+    end
+    return 0.90, 0.90, 0.92
+end
+
+local function IsItemEquipped(id, slotToken)
+    if not id or not slotToken or type(GetInventorySlotInfo) ~= "function" or type(GetInventoryItemID) ~= "function" then
+        return false
+    end
+    local okSlot, slotId = pcall(GetInventorySlotInfo, slotToken)
+    if not okSlot or not slotId then
+        return false
+    end
+    local okItem, equippedId = pcall(GetInventoryItemID, "player", slotId)
+    return okItem and equippedId == id
+end
+
+local function HasGearDataForClass(classToken)
+    return type(ns.BiSGear) == "table" and type(ns.BiSGear[classToken]) == "table"
+end
+
 -- ---------------------------------------------------------------------------
 -- Symbole und Tooltips
 
@@ -227,9 +289,39 @@ local function ShowLinkTooltip(owner, id, kind, anchor)
 end
 
 local function ShowSlotTooltip(btn)
-    local choices = GetChoices(btn.def.key)
     GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
     GameTooltip:AddLine(btn.def.label, 1, 0.82, 0)
+    if activeTab == "gear" then
+        local gChoices = GetGearChoices(btn.def)
+        if not gChoices then
+            if not HasGearDataForClass(selectedClass) then
+                GameTooltip:AddLine("Für diese Klasse sind noch keine BiS-Gear-Daten hinterlegt.", 0.64, 0.67, 0.60, true)
+            else
+                GameTooltip:AddLine("Kein Item für diesen Slot hinterlegt.", 0.64, 0.67, 0.60)
+            end
+        else
+            for index, item in ipairs(gChoices) do
+                local name, qual = GearItemInfo(item.id)
+                local r, g, b = QualityRGB(qual)
+                local tag
+                if IsItemEquipped(item.id, btn.def.token) then
+                    tag = "|cff66dd66Angelegt|r"
+                elseif index == 1 then
+                    tag = "|cff66dd66Beste Wahl|r"
+                else
+                    tag = "|cffa0a898Alternative|r"
+                end
+                GameTooltip:AddDoubleLine(name, tag, r, g, b)
+                if item.src and item.src ~= "" then
+                    GameTooltip:AddLine("   " .. item.src, 0.64, 0.67, 0.60)
+                end
+            end
+            GameTooltip:AddLine("Shift-Klick: beste Wahl im Chat verlinken", 0.64, 0.67, 0.60)
+        end
+        GameTooltip:Show()
+        return
+    end
+    local choices = GetChoices(btn.def.key)
     if not choices then
         GameTooltip:AddLine("Keine Verzauberung hinterlegt.", 0.64, 0.67, 0.60)
     else
@@ -373,6 +465,13 @@ local function CreateSlotButton(parent, def)
     end)
     btn:SetScript("OnClick", function(self)
         if IsShiftKeyDown() then
+            if activeTab == "gear" then
+                local gChoices = GetGearChoices(self.def)
+                if gChoices and gChoices[1] then
+                    InsertLink(gChoices[1].id, "item")
+                end
+                return
+            end
             local choices = GetChoices(self.def.key)
             if choices then
                 local entry = FindEntry(choices[1])
@@ -394,6 +493,21 @@ local function SizeSlotButton(btn, size)
 end
 
 local function UpdateSlotButton(btn)
+    if activeTab == "gear" then
+        local gChoices = GetGearChoices(btn.def)
+        if gChoices then
+            btn.icon:SetTexture(IconFor(gChoices[1].id, "item"))
+            btn.icon:SetVertexColor(1, 1, 1)
+            btn.icon:SetDesaturated(false)
+            btn.count:SetText(#gChoices > 1 and tostring(#gChoices) or "")
+        else
+            btn.icon:SetTexture(EmptySlotTexture(btn.def.token))
+            btn.icon:SetVertexColor(0.55, 0.55, 0.55)
+            btn.count:SetText("")
+        end
+        btn.selected:SetShown(selectedSlot == btn.def)
+        return
+    end
     local choices = GetChoices(btn.def.key)
     if choices then
         local id = choices[1]
@@ -514,6 +628,10 @@ local function GetRow(index)
         end
         if IsShiftKeyDown() then
             InsertLink(self.entryId, self.entryKind)
+            return
+        end
+        -- Im Gear-Modus keine Weiterleitung an Handwerker (reine Item-Anzeige)
+        if self.entrySource == "gear" then
             return
         end
         -- Rezept eines Berufs: zu den Handwerkern, die es können
@@ -671,15 +789,24 @@ local function RefreshDetail()
         return
     end
     local def = selectedSlot
-    local choices = def and GetChoices(def.key) or nil
 
-    if consBtn then
-        StyleFlat(consBtn, consumableMode)
+    if gearTab then
+        StyleFlat(gearTab, activeTab == "gear")
     end
     if enchTab then
-        StyleFlat(enchTab, not consumableMode)
+        StyleFlat(enchTab, activeTab == "enchants")
     end
-    if consumableMode then
+    if consBtn then
+        StyleFlat(consBtn, activeTab == "consumables")
+    end
+    if phaseHost then
+        phaseHost:SetShown(activeTab == "gear")
+        for _, pb in ipairs(phaseButtons) do
+            StyleFlat(pb, pb.phaseKey == selectedPhase)
+        end
+    end
+
+    if activeTab == "consumables" then
         for _, row in ipairs(rowPool) do
             row:Hide()
         end
@@ -695,15 +822,64 @@ local function RefreshDetail()
     end
     HideConsumables()
 
+    for _, row in ipairs(rowPool) do
+        row:Hide()
+    end
+
+    if activeTab == "gear" then
+        local phaseLabel = (selectedPhase == "p1") and "Phase 1" or "Pre-Raid"
+        headingText:SetText(def and def.label or "Gear")
+        if selectedClass and selectedSpec then
+            subText:SetText(ClassLabel(selectedClass) .. " – " .. (SPEC_LABEL[selectedSpec] or selectedSpec) .. " (" .. phaseLabel .. ")")
+        else
+            subText:SetText("")
+        end
+        if not HasGearDataForClass(selectedClass) then
+            emptyText:SetText("Für " .. ClassLabel(selectedClass or "") .. " sind noch keine BiS-Gear-Daten hinterlegt.")
+            emptyText:Show()
+            return
+        end
+        local gChoices = def and GetGearChoices(def) or nil
+        if not gChoices then
+            emptyText:SetText(def and "Für diesen Slot ist kein Item hinterlegt." or "Kein Slot gewählt.")
+            emptyText:Show()
+            return
+        end
+        emptyText:Hide()
+        for index, item in ipairs(gChoices) do
+            local row = GetRow(index)
+            local name, qual = GearItemInfo(item.id)
+            local r, g, b = QualityRGB(qual)
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 8, -(112 + (index - 1) * ROW_H))
+            row:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -8, -(112 + (index - 1) * ROW_H))
+            row.entryId, row.entryKind = item.id, "item"
+            row.entrySource, row.entryName = "gear", name
+            row.icon:SetTexture(IconFor(item.id, "item"))
+            row.name:SetText(name)
+            row.name:SetTextColor(r, g, b)
+            if IsItemEquipped(item.id, def.token) then
+                row.rank:SetText("Angelegt")
+                row.rank:SetTextColor(0.40, 0.87, 0.40)
+            elseif index == 1 then
+                row.rank:SetText("Beste Wahl")
+                row.rank:SetTextColor(1.00, 0.85, 0.30)
+            else
+                row.rank:SetText("Alternative")
+                row.rank:SetTextColor(0.64, 0.67, 0.60)
+            end
+            row.source:SetText(item.src or "")
+            row:Show()
+        end
+        return
+    end
+
+    local choices = def and GetChoices(def.key) or nil
     headingText:SetText(def and def.label or "")
     if selectedClass and selectedSpec then
         subText:SetText(ClassLabel(selectedClass) .. " – " .. (SPEC_LABEL[selectedSpec] or selectedSpec))
     else
         subText:SetText("")
-    end
-
-    for _, row in ipairs(rowPool) do
-        row:Hide()
     end
 
     if not choices then
@@ -1133,7 +1309,9 @@ ns.BiSPage = ns.BiSPage or {}
 
 function ns.BiSPage.SelectSlot(def)
     selectedSlot = def
-    consumableMode = false
+    if activeTab == "consumables" then
+        activeTab = "enchants"
+    end
     RefreshSlots()
     RefreshDetail()
 end
@@ -1169,16 +1347,28 @@ end
 local function Build(parent)
     rootFrame = parent
 
-    -- Tab-Zeile: "Gear" (noch deaktiviert) und "Verzauberungen"
-    local gearTab = MakeFlatButton(parent, "Gear", 90)
+    -- Tab-Zeile: "Gear", "Verzauberungen" und "Verbrauchsgüter"
+    gearTab = MakeFlatButton(parent, "Gear", 90)
     gearTab:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
-    StyleFlat(gearTab, false)
-    gearTab.label:SetTextColor(0.40, 0.42, 0.38)
-    gearTab:SetScript("OnClick", nil)
+    StyleFlat(gearTab, activeTab == "gear")
+    gearTab:SetScript("OnClick", function()
+        if activeTab ~= "gear" then
+            activeTab = "gear"
+            if HasGearDataForClass(selectedClass) and (not selectedSlot or not GetGearChoices(selectedSlot)) then
+                for _, def in ipairs(LEFT_SLOTS) do
+                    if GetGearChoices(def) then
+                        selectedSlot = def
+                        break
+                    end
+                end
+            end
+            ns.BiSPage.Refresh()
+        end
+    end)
     gearTab:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Gear", 1, 0.82, 0)
-        GameTooltip:AddLine("Folgt in einer späteren Version.", 0.64, 0.67, 0.60)
+        GameTooltip:AddLine("Best-in-Slot-Ausrüstung (Pre-Raid / Phase 1). Daten werden klassenweise gepflegt.", 0.64, 0.67, 0.60, true)
         GameTooltip:Show()
     end)
     gearTab:SetScript("OnLeave", function()
@@ -1187,20 +1377,20 @@ local function Build(parent)
 
     enchTab = MakeFlatButton(parent, "Verzauberungen", 130)
     enchTab:SetPoint("TOPLEFT", gearTab, "TOPRIGHT", 4, 0)
-    StyleFlat(enchTab, true)
+    StyleFlat(enchTab, activeTab == "enchants")
     enchTab:SetScript("OnClick", function()
-        if consumableMode then
-            consumableMode = false
+        if activeTab ~= "enchants" then
+            activeTab = "enchants"
             ns.BiSPage.Refresh()
         end
     end)
 
     consBtn = MakeFlatButton(parent, "Verbrauchsgüter", 130)
     consBtn:SetPoint("TOPLEFT", enchTab, "TOPRIGHT", 4, 0)
-    StyleFlat(consBtn, false)
+    StyleFlat(consBtn, activeTab == "consumables")
     consBtn:SetScript("OnClick", function()
-        if not consumableMode then
-            consumableMode = true
+        if activeTab ~= "consumables" then
+            activeTab = "consumables"
             ns.BiSPage.Refresh()
         end
     end)
@@ -1295,8 +1485,32 @@ local function Build(parent)
     classHost:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -10, -10)
     classHost:SetHeight(24)
 
+    -- Phasen-Umschalter (nur im Gear-Tab sichtbar)
+    phaseHost = CreateFrame("Frame", nil, classHost)
+    phaseHost:SetPoint("TOPRIGHT", classHost, "TOPRIGHT", 0, 0)
+    phaseHost:SetSize(184, 24)
+    local phases = (type(ns.BiSGearPhases) == "table" and #ns.BiSGearPhases > 0) and ns.BiSGearPhases or {
+        { key = "preraid", label = "Pre-Raid" },
+        { key = "p1", label = "Phase 1" },
+    }
+    local px = 0
+    for i, ph in ipairs(phases) do
+        local pb = MakeFlatButton(phaseHost, ph.label, 88)
+        pb.phaseKey = ph.key
+        pb:SetPoint("TOPLEFT", phaseHost, "TOPLEFT", px, 0)
+        pb:SetScript("OnClick", function(self)
+            if selectedPhase ~= self.phaseKey then
+                selectedPhase = self.phaseKey
+                ns.BiSPage.Refresh()
+            end
+        end)
+        phaseButtons[i] = pb
+        px = px + 92
+    end
+    phaseHost:SetShown(activeTab == "gear")
+
     detailPanel:HookScript("OnSizeChanged", function()
-        if consumableMode then
+        if activeTab == "consumables" then
             RefreshDetail()
         end
     end)

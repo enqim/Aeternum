@@ -25,6 +25,7 @@ lua\Recipes.lua
 lua\NPCEnchants.lua
 lua\BiS_Enchants.lua
 lua\BiS_Consumables.lua
+lua\BiS_Gear.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
