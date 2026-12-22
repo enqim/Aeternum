@@ -33,6 +33,7 @@ Modules\ZoneMembers.lua
 Modules\Crafters.lua
 Modules\BiS.lua
 Modules\GroupFinder.lua
+Modules\GroupFinderWindow.lua
 Modules\Planner_Core.lua
 Modules\Planner_UI.lua
 Modules\Planner_Teams.lua

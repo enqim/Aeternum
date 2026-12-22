@@ -26,12 +26,17 @@ local MINIMAP_SHAPES = {
     ["TRICORNER-BOTTOMRIGHT"] = { true, true, true, false },
 }
 
--- Menü des Minimap-Buttons (Rechtsklick): Gildenmitglieder in der Zone, Einstellungen
+-- Menü des Minimap-Buttons (Rechtsklick): Gildenmitglieder in der Zone, Aktuelle Gruppensuche, Einstellungen
 local minimapMenu, menuCatcher
 local MENU_ITEMS = {
     { "Gildies der Zone", function()
         if ns.ZoneMembers and type(ns.ZoneMembers.Toggle) == "function" then
             ns.ZoneMembers:Toggle()
+        end
+    end },
+    { "Aktuelle Gruppensuche", function()
+        if ns.GroupFinderWindow and type(ns.GroupFinderWindow.Toggle) == "function" then
+            ns.GroupFinderWindow:Toggle()
         end
     end },
     { "Einstellungen", function()
@@ -60,7 +65,7 @@ function ns.UI:ToggleMinimapMenu()
         minimapMenu = CreateFrame("Frame", nil, UIParent, tpl)
         minimapMenu:SetFrameStrata("FULLSCREEN_DIALOG")
         minimapMenu:SetClampedToScreen(true)
-        minimapMenu:SetSize(150, 8 + #MENU_ITEMS * 20)
+        minimapMenu:SetSize(176, 8 + #MENU_ITEMS * 20)
         if minimapMenu.SetBackdrop then
             minimapMenu:SetBackdrop({
                 bgFile = "Interface\\Buttons\\WHITE8x8",
@@ -72,7 +77,7 @@ function ns.UI:ToggleMinimapMenu()
         end
         for i, item in ipairs(MENU_ITEMS) do
             local b = CreateFrame("Button", nil, minimapMenu)
-            b:SetSize(142, 20)
+            b:SetSize(168, 20)
             b:SetPoint("TOPLEFT", minimapMenu, "TOPLEFT", 4, -4 - (i - 1) * 20)
             local hl = b:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(b)

@@ -32,9 +32,14 @@ local C = {} -- Konstanten gebündelt (Lua-Limit: höchstens 200 Locals je Datei
 C.WHITE = "Interface\\Buttons\\WHITE8x8"
 C.MODULE_ID = "groupfinder"
 C.MSG = "LFG"
-C.STALE_AFTER = 600 -- Einträge ohne Lebenszeichen (offline) verfallen nach 10 Minuten
-C.OFFLINE_LIMIT = 600 -- länger offline: eigene Suche und Anmeldungen beim nächsten Login beenden
+C.STALE_AFTER = 180 -- Einträge ohne Lebenszeichen (offline) verfallen nach 3 Minuten
+C.OFFLINE_LIMIT = 180 -- länger offline: eigene Suche beim nächsten Login beenden
 C.HEARTBEAT = 60
+C.RENEW_INTERVAL = 900 -- alle 15 Minuten Rückfrage beim Ersteller
+C.RENEW_TIMEOUT = 60 -- 60 Sekunden Antwortzeit; keine Antwort -> Suche löschen
+C.renewPending = false
+C.renewDeadline = 0
+C.renewAnswered = false
 C.TITLE_CHARS = 30
 C.NOTE_CHARS = 40
 C.ICON_SIZE = 16
@@ -601,6 +606,9 @@ local function ScheduleRegroup()
     local function Run()
         regroupPending = false
         SyncMembership()
+        if C.CheckCompleteAndStop and C.CheckCompleteAndStop() then
+            return
+        end
         if db and db.search then
             SendGroup()
         end
@@ -835,6 +843,10 @@ local function StartSearch(s)
     if not EnsureDB() or db.search then
         return
     end
+    s.renewAt = Now() + C.RENEW_INTERVAL
+    C.renewPending = false
+    C.renewDeadline = 0
+    C.renewAnswered = false
     db.search = s
     miniDismissed = false
     SendGroup()
@@ -845,6 +857,12 @@ end
 local function StopSearch()
     if not EnsureDB() or not db.search then
         return
+    end
+    C.renewPending = false
+    C.renewDeadline = 0
+    C.renewAnswered = false
+    if type(StaticPopup_Hide) == "function" then
+        StaticPopup_Hide("AETERNUM_LFG_RENEW")
     end
     local me = OwnName()
     db.search = nil
@@ -1045,6 +1063,89 @@ local function NeedText(g)
     end
     local text = #parts > 0 and table.concat(parts, ", ") or "komplett"
     return "Sucht: " .. text
+end
+
+-- Komplett-Prüfung und 15-Minuten-Rückfrage-Dialog für eigene Suchen
+C.IsGroupComplete = function(g)
+    if not g then
+        return false
+    end
+    local asked = (g.need and ((g.need.T or 0) + (g.need.H or 0) + (g.need.D or 0))) or 0
+    if asked > 0 then
+        local rem = Remaining(g)
+        if rem.T <= 0 and rem.H <= 0 and rem.D <= 0 then
+            return true
+        end
+    end
+    local def = (g.cat ~= "custom" and C.DEF[g.cat]) and C.DEF[g.cat][g.act] or nil
+    if def and def.size and def.size > 0 and g.members and #g.members >= def.size then
+        return true
+    end
+    return false
+end
+
+C.OwnActivityName = function()
+    if not db or not db.search then
+        return "Unbekannt"
+    end
+    local entry = db.search.solo and BuildOwnPlayer() or BuildOwnGroup()
+    return entry and ActivityName(entry) or "Unbekannt"
+end
+
+C.CheckCompleteAndStop = function()
+    if not db or not db.search or db.search.solo then
+        return false
+    end
+    local g = BuildOwnGroup()
+    if g and C.IsGroupComplete(g) then
+        local act = ActivityName(g)
+        StopSearch()
+        print("|cffa8b394Aeternum|r: Deine Gruppe für " .. act .. " ist komplett – Gruppensuche wurde automatisch beendet.")
+        return true
+    end
+    return false
+end
+
+if type(StaticPopupDialogs) == "table" then
+    StaticPopupDialogs["AETERNUM_LFG_RENEW"] = {
+        text = "Deine Gruppensuche für \"%s\" läuft seit 15 Minuten.\n\nSuchst du noch weiter?",
+        button1 = "Ja, weiter suchen",
+        button2 = "Nein, beenden",
+        OnAccept = function()
+            C.renewAnswered = true
+            C.renewPending = false
+            C.renewDeadline = 0
+            if db and db.search then
+                db.search.renewAt = Now() + C.RENEW_INTERVAL
+                SendGroup()
+            end
+        end,
+        OnCancel = function(_, _, reason)
+            if reason == "clicked" then
+                C.renewAnswered = true
+                C.renewPending = false
+                C.renewDeadline = 0
+                if db and db.search then
+                    StopSearch()
+                    print("|cffa8b394Aeternum|r: Gruppensuche wurde beendet.")
+                end
+            elseif reason == "timeout" then
+                if not C.renewAnswered then
+                    C.renewPending = false
+                    C.renewDeadline = 0
+                    if db and db.search then
+                        local act = C.OwnActivityName()
+                        StopSearch()
+                        print(string.format("|cffa8b394Aeternum|r: Keine Antwort auf die Rückfrage – Gruppensuche für %s wurde automatisch beendet.", act))
+                    end
+                end
+            end
+        end,
+        timeout = C.RENEW_TIMEOUT,
+        whileDead = true,
+        hideOnEscape = false,
+        preferredIndex = 3,
+    }
 end
 
 -- Ist links ein Dungeon/Schlachtzug gewählt, steht er nicht nochmal in der Liste
@@ -2157,6 +2258,9 @@ UpdateChatButtons = function()
 end
 
 RefreshPage = function()
+    if ns.GroupFinderWindow and type(ns.GroupFinderWindow.QueueRefresh) == "function" then
+        ns.GroupFinderWindow:QueueRefresh()
+    end
     if not W.rootFrame or not W.rootFrame:IsVisible() or refreshPending or not EnsureDB() then
         return
     end
@@ -2792,8 +2896,20 @@ local lastMainShown = false
 local function Cleanup()
     local now = Now()
     local changed = false
+    local online, hasRoster = {}, false
+    if type(GetNumGuildMembers) == "function" and type(GetGuildRosterInfo) == "function" then
+        local okN, total = pcall(GetNumGuildMembers)
+        total = (okN and tonumber(total)) or 0
+        for i = 1, total do
+            local okR, name, _, _, _, _, _, _, _, isOnline = pcall(GetGuildRosterInfo, i)
+            if okR and type(name) == "string" and name ~= "" then
+                hasRoster = true
+                online[ns:StripRealm(name)] = isOnline and true or false
+            end
+        end
+    end
     for leader, g in pairs(groups) do
-        if leader ~= OwnName() and now - g.seen > C.STALE_AFTER then
+        if leader ~= OwnName() and ((hasRoster and not online[leader] and now - g.seen > 75) or now - g.seen > C.STALE_AFTER) then
             groups[leader] = nil
             apps[leader] = nil
             if db and db.applied[leader] then
@@ -2803,14 +2919,14 @@ local function Cleanup()
         end
     end
     for name, p in pairs(players) do
-        if name ~= OwnName() and now - p.seen > C.STALE_AFTER then
+        if name ~= OwnName() and ((hasRoster and not online[name] and now - p.seen > 75) or now - p.seen > C.STALE_AFTER) then
             players[name] = nil
             changed = true
         end
     end
     for leader, list in pairs(apps) do
         for name, a in pairs(list) do
-            if name ~= OwnName() and now - a.seen > C.STALE_AFTER then
+            if name ~= OwnName() and ((hasRoster and not online[name] and now - a.seen > 75) or now - a.seen > C.STALE_AFTER) then
                 list[name] = nil
                 changed = true
             end
@@ -2854,13 +2970,45 @@ local function OnTick()
     if not EnsureDB() then
         return
     end
-    db.lastSeen = Now() -- letztes Lebenszeichen für die 10-Minuten-Regel beim nächsten Login
+    db.lastSeen = Now() -- letztes Lebenszeichen für die Offline-Ablaufregel beim nächsten Login
+    if db.search then
+        local now = Now()
+        if not db.search.renewAt then
+            db.search.renewAt = now + C.RENEW_INTERVAL
+        end
+        if C.renewPending then
+            if now >= (C.renewDeadline or 0) then
+                if type(StaticPopup_Hide) == "function" then
+                    StaticPopup_Hide("AETERNUM_LFG_RENEW")
+                end
+                C.renewPending = false
+                C.renewDeadline = 0
+                if not C.renewAnswered and db.search then
+                    local act = C.OwnActivityName()
+                    StopSearch()
+                    print(string.format("|cffa8b394Aeternum|r: Keine Antwort auf die Rückfrage – Gruppensuche für %s wurde automatisch beendet.", act))
+                end
+            end
+        elseif now >= db.search.renewAt then
+            C.renewPending = true
+            C.renewAnswered = false
+            C.renewDeadline = now + C.RENEW_TIMEOUT
+            local act = C.OwnActivityName()
+            local shown = (type(StaticPopup_Show) == "function") and StaticPopup_Show("AETERNUM_LFG_RENEW", act) or nil
+            if not shown then
+                C.renewPending = false
+                C.renewDeadline = 0
+                StopSearch()
+                print(string.format("|cffa8b394Aeternum|r: Gruppensuche für %s ist nach 15 Minuten abgelaufen.", act))
+            end
+        end
+    end
     local changed = false
     if tick % 30 == 0 then
         changed = Cleanup()
     end
     if tick % C.HEARTBEAT == 0 then
-        if db.search then
+        if db.search and not C.renewPending then
             SendGroup()
         end
         for leader in pairs(db.applied) do
@@ -2887,6 +3035,107 @@ local function OnTick()
             UpdateChatButtons()
         end
     end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Öffentliche Daten- und Aktions-Bridge für das optionale Ingame-Fenster
+-- ---------------------------------------------------------------------------------------------
+
+function GF.GetLiveEntries(levelOnly)
+    EnsureDB()
+    local me = OwnName()
+    local lvl = PlayerLevel()
+    local list = {}
+    for _, g in pairs(groups) do
+        local inRange = (g.cat == "custom" or g.max == 0 or (lvl >= g.min and lvl <= g.max))
+        if not levelOnly or inRange then
+            list[#list + 1] = {
+                kind = "group",
+                leader = g.leader,
+                leaderColored = ColoredName(g.leader),
+                cat = g.cat,
+                act = g.act,
+                activity = ActivityName(g),
+                min = g.min,
+                max = g.max,
+                memberCount = #g.members,
+                memberIcons = MemberIcons(g),
+                needText = NeedText(g),
+                note = g.note or "",
+                startText = StartText(g),
+                applicants = #SortedApplicants(g.leader),
+                own = (g.leader == me),
+                applied = (db and db.applied and db.applied[g.leader]) and true or false,
+                inRange = inRange,
+            }
+        end
+    end
+    for _, p in pairs(players) do
+        if p.leader == me or not InMyParty(p.leader) then
+            local inRange = (p.cat == "custom" or p.max == 0 or (lvl >= p.min and lvl <= p.max))
+            if not levelOnly or inRange then
+                list[#list + 1] = {
+                    kind = "player",
+                    leader = p.leader,
+                    leaderColored = ColoredName(p.leader, p.class),
+                    cat = p.cat,
+                    act = p.act,
+                    activity = ActivityName(p),
+                    min = p.min,
+                    max = p.max,
+                    level = p.level or 0,
+                    role = p.role or "",
+                    roleIcons = RoleIcons(p.role),
+                    note = p.note or "",
+                    startText = StartText(p),
+                    own = (p.leader == me),
+                    applied = false,
+                    inRange = inRange,
+                }
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.kind ~= b.kind then
+            return a.kind == "group"
+        end
+        if a.own ~= b.own then
+            return a.own
+        end
+        if a.inRange ~= b.inRange then
+            return a.inRange
+        end
+        local amin = (a.min and a.min > 0) and a.min or 999
+        local bmin = (b.min and b.min > 0) and b.min or 999
+        if amin ~= bmin then
+            return amin < bmin
+        end
+        if a.activity ~= b.activity then
+            return a.activity < b.activity
+        end
+        return a.leader < b.leader
+    end)
+    return list
+end
+
+function GF.WhisperPlayer(name)
+    Whisper(name)
+end
+
+function GF.InvitePlayer(name)
+    Invite(name)
+end
+
+function GF.RequestLiveSync()
+    if not ns.initialized then
+        return
+    end
+    local now = Now()
+    if GF._lastWinQuery and (now - GF._lastWinQuery) < 15 then
+        return
+    end
+    GF._lastWinQuery = now
+    Send(C.MSG .. "|Q")
 end
 
 function GF:Init()
@@ -2922,17 +3171,30 @@ function GF:Init()
             end
             chatReadyAt = tonumber(db.chatReadyAt) or 0
             if db.search then
-                db.search.autoPost = nil
-                db.search.autoMinutes = nil
-                db.search.nextPost = nil
-                if db.search.solo then
-                    players[OwnName()] = BuildOwnPlayer()
+                local now = Now()
+                local offlineSecs = (db.lastSeen and db.lastSeen > 0) and (now - db.lastSeen) or 0
+                if offlineSecs > C.OFFLINE_LIMIT or (db.search.renewAt and now >= db.search.renewAt) then
+                    db.search = nil
+                    Send(C.MSG .. "|X")
+                    print("|cffa8b394Aeternum|r: Deine vorherige Gruppensuche ist abgelaufen und wurde entfernt.")
+                elseif not db.search.solo and C.CheckCompleteAndStop() then
+                    -- bereits komplett: durch CheckCompleteAndStop beendet
                 else
-                    groups[OwnName()] = BuildOwnGroup()
+                    db.search.autoPost = nil
+                    db.search.autoMinutes = nil
+                    db.search.nextPost = nil
+                    if not db.search.renewAt then
+                        db.search.renewAt = now + C.RENEW_INTERVAL
+                    end
+                    if db.search.solo then
+                        players[OwnName()] = BuildOwnPlayer()
+                    else
+                        groups[OwnName()] = BuildOwnGroup()
+                    end
+                    miniDismissed = false
+                    UpdateMini()
+                    RefreshPage()
                 end
-                miniDismissed = false
-                UpdateMini()
-                RefreshPage()
             end
         end)
         C_Timer.After(25, function()

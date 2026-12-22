@@ -24,6 +24,37 @@ local _, ns = ...
 ns.RecipeBook = ns.RecipeBook or {}
 local RB = ns.RecipeBook
 local C = {} -- Konstanten gebündelt (Lua-Limit: höchstens 200 Locals je Datei, Ziel unter 140)
+local G = { group = "all", level = "all", qual = "all" } -- Filterbereich-Zustand & -Widgets (gebündelt wegen Lua-5.1-Local-Limit)
+G.ORDER = {
+    "Kopf", "Schulter", "Umhang", "Brust", "Handgelenk", "Hände", "Taille", "Beine", "Füße",
+    "Finger", "Hals", "Schmuck", "Waffe", "Schild & Nebenhand", "Tasche",
+    "Fläschchen", "Elixier", "Trank", "Öl", "Transmutation",
+    "Sprengstoff", "Zielfernrohr", "Munition", "Gerät",
+    "Rüstungsset", "Verbesserung", "Stoff", "Rute",
+    "Essen & Trinken", "Verhüttung", "Sonstiges",
+}
+G.RANK = {}
+for idx, gName in ipairs(G.ORDER) do
+    G.RANK[gName] = idx
+end
+G.SLOT_PROFS = { blacksmithing = true, leatherworking = true, tailoring = true, enchanting = true }
+G.ENCHANT_PREFIX = {
+    waffe = "Waffe", ["2h-waffe"] = "Waffe", zweihandwaffe = "Waffe",
+    brust = "Brust", umhang = "Umhang", armschiene = "Handgelenk", armschienen = "Handgelenk",
+    handschuhe = "Hände", stiefel = "Füße", schild = "Schild & Nebenhand",
+}
+G.LEVEL_BUCKETS = {
+    { key = "le250", label = "Bis 250", match = function(s) return s <= 250 end },
+    { key = "251_275", label = "251–275", match = function(s) return s >= 251 and s <= 275 end },
+    { key = "276_299", label = "276–299", match = function(s) return s >= 276 and s <= 299 end },
+    { key = "300", label = "300", match = function(s) return s >= 300 end },
+}
+G.QUAL_ORDER = {
+    { key = "1", q = 1, label = "Gewöhnlich", r = 1.00, g = 1.00, b = 1.00 },
+    { key = "2", q = 2, label = "Ungewöhnlich", r = 0.12, g = 1.00, b = 0.00 },
+    { key = "3", q = 3, label = "Selten", r = 0.25, g = 0.65, b = 1.00 },
+    { key = "4", q = 4, label = "Episch", r = 0.78, g = 0.42, b = 1.00 },
+}
 
 C.PROTOCOL_VERSION = 1
 C.CATALOG_PROTOCOL_VERSION = 1
@@ -1427,7 +1458,7 @@ local wishProfCategory = "enchanting"
 local searchQuery = ""
 local onlyMine = false
 local crafterFilter = nil
-local showAllBtn, headerCrafters, headerZone, headerRowFrame, headerProf
+local headerCrafters, headerZone, headerRowFrame, headerProf
 local hintLine, addBar, linkBox, wishAddBar, wishLinkBox
 
 local function IconFor(id, kind)
@@ -1492,6 +1523,9 @@ local function QualityOf(entry)
     end
     if not quality and type(GetItemInfo) == "function" then
         quality = select(3, GetItemInfo(itemId))
+    end
+    if not quality and type(entry.qual) == "number" then
+        return entry.qual
     end
     if not quality and C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then
         C_Item.RequestLoadItemDataByID(itemId) -- Antwort kommt über GET_ITEM_INFO_RECEIVED
@@ -1667,9 +1701,68 @@ local function LowerName(id, name)
     return lower
 end
 
--- Liste der Rezepte der gewählten Kategorie (gefiltert, nach Namen sortiert).
-local function BuildEntries()
-    -- Quellen: gewählter Beruf, NPC oder bei "Alle Berufe" alle Berufe (ohne NPC)
+function G.GroupOf(entry, cat)
+    if type(entry.group) == "string" and entry.group ~= "" then
+        return entry.group
+    end
+    if cat == "enchanting" and type(entry.nameDE) == "string" then
+        local head = entry.nameDE:match("^(.-)%s+%-%s+")
+        if head then
+            local mapped = G.ENCHANT_PREFIX[ns:LowerUTF8(head)]
+            if mapped then
+                return mapped
+            end
+        end
+    end
+    return "Sonstiges"
+end
+
+function G.AllLabel()
+    return G.SLOT_PROFS[selectedCategory] and "Alle Slots" or "Alle Kategorien"
+end
+
+function G.BuildOptions()
+    if selectedCategory == "npc" then
+        return { { key = "all", label = "Alle Kategorien" } }
+    end
+    local counts = {}
+    local sources = {}
+    if selectedCategory == "all" then
+        for _, key in ipairs(PROFESSION_KEYS) do
+            sources[#sources + 1] = { key = key, section = type(ns.Recipes) == "table" and ns.Recipes[key] or nil }
+        end
+    else
+        sources[1] = { key = selectedCategory, section = type(ns.Recipes) == "table" and ns.Recipes[selectedCategory] or nil }
+    end
+    for _, src in ipairs(sources) do
+        if type(src.section) == "table" then
+            for id, entry in pairs(src.section) do
+                if type(id) == "number" and type(entry) == "table" then
+                    local grp = G.GroupOf(entry, src.key)
+                    counts[grp] = (counts[grp] or 0) + 1
+                end
+            end
+        end
+    end
+    local keys = {}
+    for grp in pairs(counts) do
+        keys[#keys + 1] = grp
+    end
+    table.sort(keys, function(a, b)
+        local ra, rb = G.RANK[a] or 999, G.RANK[b] or 999
+        if ra ~= rb then
+            return ra < rb
+        end
+        return ns:LowerUTF8(a) < ns:LowerUTF8(b)
+    end)
+    local opts = { { key = "all", label = G.AllLabel() } }
+    for _, grp in ipairs(keys) do
+        opts[#opts + 1] = { key = grp, label = string.format("%s (%d)", grp, counts[grp]) }
+    end
+    return opts
+end
+
+function G.Sources()
     local sources = {}
     if selectedCategory == "npc" then
         sources[1] = { key = "npc", section = ns.NPCEnchants }
@@ -1680,6 +1773,122 @@ local function BuildEntries()
     else
         sources[1] = { key = selectedCategory, section = type(ns.Recipes) == "table" and ns.Recipes[selectedCategory] or nil }
     end
+    return sources
+end
+
+function G.BuildLevelOptions()
+    local opts = { { key = "all", label = "Alle Level" } }
+    if selectedCategory == "npc" then
+        return opts
+    end
+    local counts = {}
+    for _, src in ipairs(G.Sources()) do
+        if type(src.section) == "table" then
+            for id, entry in pairs(src.section) do
+                if type(id) == "number" and type(entry) == "table" and type(entry.skill) == "number" then
+                    for _, b in ipairs(G.LEVEL_BUCKETS) do
+                        if b.match(entry.skill) then
+                            counts[b.key] = (counts[b.key] or 0) + 1
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for _, b in ipairs(G.LEVEL_BUCKETS) do
+        local n = counts[b.key] or 0
+        if n > 0 then
+            opts[#opts + 1] = { key = b.key, label = string.format("%s (%d)", b.label, n) }
+        end
+    end
+    return opts
+end
+
+function G.BuildQualOptions()
+    local opts = { { key = "all", label = "Alle Seltenheiten" } }
+    local counts = {}
+    for _, src in ipairs(G.Sources()) do
+        if type(src.section) == "table" then
+            for id, entry in pairs(src.section) do
+                if type(id) == "number" and type(entry) == "table" then
+                    local q = QualityOf({ id = id, kind = entry.kind or "spell", formula = entry.formula, qual = entry.qual })
+                    if q ~= nil then
+                        local k = tostring(q)
+                        counts[k] = (counts[k] or 0) + 1
+                    end
+                end
+            end
+        end
+    end
+    for _, q in ipairs(G.QUAL_ORDER) do
+        local n = counts[q.key] or 0
+        if n > 0 then
+            opts[#opts + 1] = { key = q.key, label = string.format("%s (%d)", q.label, n), r = q.r, g = q.g, b = q.b }
+        end
+    end
+    return opts
+end
+
+function G.MatchLevel(skill)
+    if G.level == "all" then
+        return true
+    end
+    if type(skill) ~= "number" then
+        return false
+    end
+    for _, b in ipairs(G.LEVEL_BUCKETS) do
+        if b.key == G.level then
+            return b.match(skill)
+        end
+    end
+    return true
+end
+
+function G.SetDropEnabled(dd, enabled)
+    if not dd then
+        return
+    end
+    dd:SetAlpha(enabled and 1 or 0.4)
+    dd:EnableMouse(enabled and true or false)
+end
+
+function G.EnsureValid(cur, opts)
+    if cur == "all" or not opts then
+        return cur
+    end
+    for _, o in ipairs(opts) do
+        if o.key == cur then
+            return cur
+        end
+    end
+    return "all"
+end
+
+function G.ResetFilters()
+    if wishlistMode then
+        selectedCategory = "all"
+    end
+    crafterFilter = nil
+    onlyMine = false
+    G.group = "all"
+    G.level = "all"
+    G.qual = "all"
+    searchQuery = ""
+    if searchBox then
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+    end
+    if scrollFrame then
+        scrollFrame:SetVerticalScroll(0)
+    end
+    RefreshList()
+end
+
+-- Liste der Rezepte der gewählten Kategorie (gefiltert, nach Namen sortiert).
+local function BuildEntries()
+    -- Quellen: gewählter Beruf, NPC oder bei "Alle Berufe" alle Berufe (ohne NPC)
+    local sources = G.Sources()
     local all, filtered = {}, {}
     local q = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$") or "")
     local hasProfFilter = onlyMine and RB:HasProfessionIn(selectedCategory)
@@ -1687,12 +1896,22 @@ local function BuildEntries()
         if type(src.section) == "table" then
             for id, entry in pairs(src.section) do
                 if type(id) == "number" and type(entry) == "table" then
-                    local name = entry.nameDE or ClientName(id, entry.kind or "spell") or entry.nameEN or tostring(id)
+                    local kind = entry.kind or "spell"
+                    local name
+                    if entry.custom then
+                        name = ClientName(id, kind) or entry.nameDE or entry.nameEN or tostring(id)
+                    else
+                        name = entry.nameDE or ClientName(id, kind) or entry.nameEN or tostring(id)
+                    end
+                    local grp = G.GroupOf(entry, src.key)
                     local item = {
                         id = id,
                         cat = src.key,
                         name = name,
-                        kind = entry.kind or "spell",
+                        kind = kind,
+                        group = grp,
+                        qual = entry.qual,
+                        skill = entry.skill,
                         formula = entry.formula,
                         cooldown = entry.cooldown,
                         npc = entry.npc,
@@ -1704,6 +1923,18 @@ local function BuildEntries()
                     }
                     all[#all + 1] = item
                     local matches = (q == "") or item.lower:find(q, 1, true) ~= nil
+                    if matches and G.group ~= "all" and selectedCategory ~= "npc" and grp ~= G.group then
+                        matches = false
+                    end
+                    if matches and G.level ~= "all" and selectedCategory ~= "npc" and not G.MatchLevel(entry.skill) then
+                        matches = false
+                    end
+                    if matches and G.qual ~= "all" then
+                        local qVal = QualityOf(item)
+                        if tostring(qVal or "") ~= G.qual then
+                            matches = false
+                        end
+                    end
                     if matches and crafterFilter and not RB:IsKnown(crafterFilter, id) then
                         matches = false
                     end
@@ -2092,7 +2323,12 @@ RefreshList = function()
         StyleFlat(manageBtn, false)
 
         local wishFilterActive = PROF_SET[selectedCategory] == true or (searchQuery or "") ~= ""
-        StyleFlat(showAllBtn, not wishFilterActive)
+        if G.resetBtn then
+            G.resetBtn:SetActive(wishFilterActive)
+        end
+        G.SetDropEnabled(G.dropdown, false)
+        G.SetDropEnabled(G.levelDropdown, false)
+        G.SetDropEnabled(G.qualDropdown, false)
 
         if wishAddBar then
             wishAddBar:Show()
@@ -2229,11 +2465,34 @@ RefreshList = function()
     local hasProfForFilter = hasProf
     StyleFlat(onlyMineBtn, onlyMine and hasProfForFilter)
     onlyMineBtn:SetAlpha(hasProfForFilter and 1 or 0.4)
-    local filterActive = crafterFilter ~= nil or (onlyMine and hasProfForFilter) or (searchQuery or "") ~= ""
-    StyleFlat(showAllBtn, not filterActive)
-
     local isNpc = selectedCategory == "npc"
     local isAll = selectedCategory == "all"
+    local groupOpts = (not isNpc) and G.BuildOptions() or nil
+    local levelOpts = (not isNpc) and G.BuildLevelOptions() or nil
+    local qualOpts = G.BuildQualOptions()
+    local showGroup = groupOpts ~= nil and #groupOpts > 2
+    local showLevel = levelOpts ~= nil and #levelOpts > 2
+    local showQual = #qualOpts > 2
+    G.group = showGroup and G.EnsureValid(G.group, groupOpts) or "all"
+    G.level = showLevel and G.EnsureValid(G.level, levelOpts) or "all"
+    G.qual = showQual and G.EnsureValid(G.qual, qualOpts) or "all"
+    G.SetDropEnabled(G.dropdown, showGroup)
+    G.SetDropEnabled(G.levelDropdown, showLevel)
+    G.SetDropEnabled(G.qualDropdown, showQual)
+    if G.dropdown then
+        G.dropdown:SetValue(G.group)
+    end
+    if G.levelDropdown then
+        G.levelDropdown:SetValue(G.level)
+    end
+    if G.qualDropdown then
+        G.qualDropdown:SetValue(G.qual)
+    end
+    local filterActive = crafterFilter ~= nil or (onlyMine and hasProfForFilter) or (searchQuery or "") ~= ""
+        or G.group ~= "all" or G.level ~= "all" or G.qual ~= "all"
+    if G.resetBtn then
+        G.resetBtn:SetActive(filterActive)
+    end
     headerProf:ClearAllPoints()
     headerProf:SetPoint("RIGHT", headerRowFrame, "RIGHT", -218, 0)
     headerProf:SetWidth(140)
@@ -2468,6 +2727,9 @@ end
 local function ShowMineOf(key)
     wishlistMode = false
     selectedCategory = key
+    G.group = "all"
+    G.level = "all"
+    G.qual = "all"
     onlyMine = true
     crafterFilter = nil
     searchQuery = ""
@@ -2769,15 +3031,21 @@ local function Build(parent)
         end
     end)
 
-    -- Suche und Filter
-    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -5)
+    -- Filterbereich (links) und Aktionsbereich (rechts) klar getrennt
+    G.filterBox = MakePanel(parent)
+    G.filterBox:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    G.filterBox:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -182, 0)
+    G.filterBox:SetHeight(64)
+
+    -- Zeile 1 im Filterbereich: Suche, Beruf, Meine Rezepte, Filter zurücksetzen
+    local searchLabel = G.filterBox:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    searchLabel:SetPoint("TOPLEFT", G.filterBox, "TOPLEFT", 10, -12)
     searchLabel:SetText("Suche:")
     searchLabel:SetTextColor(0.87, 0.89, 0.83)
 
-    searchBox = CreateFrame("EditBox", "AeternumRecipeBookSearchBox", parent, "InputBoxTemplate")
-    searchBox:SetSize(140, 24)
-    searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 8, 0)
+    searchBox = CreateFrame("EditBox", "AeternumRecipeBookSearchBox", G.filterBox, "InputBoxTemplate")
+    searchBox:SetSize(130, 24)
+    searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 6, 0)
     searchBox:SetAutoFocus(false)
     searchBox:SetMaxLetters(50)
     searchBox:SetScript("OnTextChanged", function(self)
@@ -2790,8 +3058,7 @@ local function Build(parent)
 
     local searchClearBtn = ns.UI:AttachSearchClearButton(searchBox)
 
-    -- Berufe (inkl. NPC) als Auswahlfeld direkt neben dem Suchfeld
-    profDropdown = ns.UI:CreateDropdown(parent, 160, "Beruf wählen", selectedCategory, function()
+    profDropdown = ns.UI:CreateDropdown(G.filterBox, 155, "Beruf wählen", selectedCategory, function()
         local opts = {}
         for _, cat in ipairs(CATEGORIES) do
             local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[cat.key] or nil
@@ -2803,6 +3070,9 @@ local function Build(parent)
             return
         end
         selectedCategory = key
+        G.group = "all"
+        G.level = "all"
+        G.qual = "all"
         if wishlistMode and PROF_SET[key] then
             wishProfCategory = key
         end
@@ -2811,10 +3081,10 @@ local function Build(parent)
         end
         RefreshList()
     end, true)
-    profDropdown:SetPoint("LEFT", searchClearBtn, "RIGHT", 6, 0)
+    profDropdown:SetPoint("LEFT", searchClearBtn, "RIGHT", 8, 0)
 
-    onlyMineBtn = MakeFlatButton(parent, "Nur meine", 82)
-    onlyMineBtn:SetPoint("LEFT", profDropdown, "RIGHT", 6, 0)
+    onlyMineBtn = MakeFlatButton(G.filterBox, "Meine Rezepte", 106)
+    onlyMineBtn:SetPoint("LEFT", profDropdown, "RIGHT", 8, 0)
     onlyMineBtn:SetScript("OnClick", function()
         if wishlistMode or not RB:HasProfessionIn(selectedCategory) then
             return
@@ -2823,8 +3093,44 @@ local function Build(parent)
         RefreshList()
     end)
 
-    manageBtn = MakeFlatButton(parent, "Verwalten", 82)
-    manageBtn:SetPoint("LEFT", onlyMineBtn, "RIGHT", 6, 0)
+    G.resetBtn = ns.UI:CreateResetFiltersButton(G.filterBox, G.ResetFilters)
+    G.resetBtn:SetPoint("TOPRIGHT", G.filterBox, "TOPRIGHT", -10, -9)
+
+    -- Zeile 2 im Filterbereich: Slot/Kategorie, Rezepte-Level, Seltenheit
+    G.dropdown = ns.UI:CreateDropdown(G.filterBox, 162, "Alle Kategorien", "all", G.BuildOptions, function(key)
+        G.group = key or "all"
+        if scrollFrame then
+            scrollFrame:SetVerticalScroll(0)
+        end
+        RefreshList()
+    end, true)
+    G.dropdown:SetPoint("TOPLEFT", G.filterBox, "TOPLEFT", 10, -34)
+
+    G.levelDropdown = ns.UI:CreateDropdown(G.filterBox, 145, "Alle Level", "all", G.BuildLevelOptions, function(key)
+        G.level = key or "all"
+        if scrollFrame then
+            scrollFrame:SetVerticalScroll(0)
+        end
+        RefreshList()
+    end, true)
+    G.levelDropdown:SetPoint("LEFT", G.dropdown, "RIGHT", 8, 0)
+
+    G.qualDropdown = ns.UI:CreateDropdown(G.filterBox, 155, "Alle Seltenheiten", "all", G.BuildQualOptions, function(key)
+        G.qual = key or "all"
+        if scrollFrame then
+            scrollFrame:SetVerticalScroll(0)
+        end
+        RefreshList()
+    end, true)
+    G.qualDropdown:SetPoint("LEFT", G.levelDropdown, "RIGHT", 8, 0)
+
+    -- Aktionsbereich (rechts): Verwalten, Info, Wunschliste
+    G.actionBox = MakePanel(parent)
+    G.actionBox:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
+    G.actionBox:SetSize(174, 64)
+
+    manageBtn = MakeFlatButton(G.actionBox, "Verwalten", 124)
+    manageBtn:SetPoint("TOPLEFT", G.actionBox, "TOPLEFT", 10, -7)
     manageBtn:SetScript("OnClick", function()
         if not RB:HasProfessionIn(selectedCategory) then
             return
@@ -2832,7 +3138,6 @@ local function Build(parent)
         wishlistMode = false
         manageMode = not manageMode
         if manageMode then
-            -- beim Verwalten Handwerker-Filter und Suche zurücksetzen ("Nur meine" bleibt)
             crafterFilter = nil
             searchQuery = ""
             searchBox:SetText("")
@@ -2852,26 +3157,8 @@ local function Build(parent)
         GameTooltip:Hide()
     end)
 
-    showAllBtn = MakeFlatButton(parent, "Alle anzeigen", 94)
-    showAllBtn:SetPoint("LEFT", manageBtn, "RIGHT", 6, 0)
-    StyleFlat(showAllBtn, false)
-    showAllBtn:SetScript("OnClick", function()
-        if wishlistMode then
-            selectedCategory = "all"
-        end
-        crafterFilter = nil
-        onlyMine = false
-        searchQuery = ""
-        searchBox:SetText("")
-        searchBox:ClearFocus()
-        if scrollFrame then
-            scrollFrame:SetVerticalScroll(0)
-        end
-        RefreshList()
-    end)
-
-    wishlistBtn = MakeFlatButton(parent, "Wunschliste", 124)
-    wishlistBtn:SetPoint("LEFT", showAllBtn, "RIGHT", 6, 0)
+    wishlistBtn = MakeFlatButton(G.actionBox, "Wunschliste", 154)
+    wishlistBtn:SetPoint("TOPLEFT", G.actionBox, "TOPLEFT", 10, -34)
     StyleFlat(wishlistBtn, false)
     wishlistBtn:SetScript("OnClick", function()
         wishlistMode = not wishlistMode
@@ -2897,10 +3184,10 @@ local function Build(parent)
         GameTooltip:Hide()
     end)
 
-    -- Info-Icon ganz rechts in der Filterzeile
-    local infoBtn = CreateFrame("Button", nil, parent)
+    -- Info-Icon oben rechts im Aktionsbereich
+    local infoBtn = CreateFrame("Button", nil, G.actionBox)
     infoBtn:SetSize(22, 22)
-    infoBtn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -4)
+    infoBtn:SetPoint("TOPRIGHT", G.actionBox, "TOPRIGHT", -10, -8)
     infoBtn:RegisterForClicks("LeftButtonUp")
     local infoIcon = infoBtn:CreateTexture(nil, "ARTWORK")
     infoIcon:SetTexture("Interface\\FriendsFrame\\InformationIcon")
@@ -2963,7 +3250,7 @@ local function Build(parent)
 
     -- Hinweiszeile über der Liste
     hintLine = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    hintLine:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -37)
+    hintLine:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -73)
     hintLine:SetPoint("RIGHT", parent, "RIGHT", -4, 0)
     hintLine:SetJustifyH("LEFT")
     hintLine:SetWordWrap(false)
@@ -2972,7 +3259,7 @@ local function Build(parent)
 
     -- Im Verwalten-Modus: Einzelrezept per Link aktivieren oder auf Wunschliste setzen
     addBar = CreateFrame("Frame", nil, parent)
-    addBar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+    addBar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -70)
     addBar:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
     addBar:SetHeight(24)
     addBar:Hide()
@@ -3044,7 +3331,7 @@ local function Build(parent)
 
     -- In der Wunschlisten-Ansicht: einzelnes Rezept vorschlagen (für alle Gildis)
     wishAddBar = CreateFrame("Frame", nil, parent)
-    wishAddBar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+    wishAddBar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -70)
     wishAddBar:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
     wishAddBar:SetHeight(24)
     wishAddBar:Hide()
@@ -3107,7 +3394,7 @@ local function Build(parent)
 
     -- Liste
     local listPanel = MakePanel(parent)
-    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -58)
+    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -96)
     listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
     scrollFrame = CreateFrame("ScrollFrame", "AeternumRecipeBookScrollFrame", listPanel, "UIPanelScrollFrameTemplate")
@@ -3256,6 +3543,9 @@ function RB:ShowCategory(category)
     wishlistMode = false
     crafterFilter = nil
     onlyMine = false
+    G.group = "all"
+    G.level = "all"
+    G.qual = "all"
     searchQuery = ""
     if searchBox then
         searchBox:SetText("")
@@ -3283,6 +3573,9 @@ function RB:ShowCrafter(name, category)
     wishlistMode = false
     crafterFilter = name
     onlyMine = (name == OwnName())
+    G.group = "all"
+    G.level = "all"
+    G.qual = "all"
     searchQuery = ""
     if searchBox then
         searchBox:SetText("")

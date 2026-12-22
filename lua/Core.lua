@@ -414,6 +414,11 @@ function ns:ResetUISettings()
     AeternumDB.zoneListCollapsed = nil
     AeternumDB.zoneSort = nil
     AeternumDB.zoneRows = nil
+    AeternumDB.lfgWinAuto = nil
+    AeternumDB.lfgWinLevelOnly = nil
+    AeternumDB.lfgWinPos = nil
+    AeternumDB.lfgWinCollapsed = nil
+    AeternumDB.lfgWinOpen = nil
     AeternumDB.point = nil
     AeternumDB.size = nil
     AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
@@ -541,6 +546,9 @@ function ns:Init()
     end
     if self.ZoneMembers and type(self.ZoneMembers.Init) == "function" then
         self.ZoneMembers:Init()
+    end
+    if self.GroupFinderWindow and type(self.GroupFinderWindow.Init) == "function" then
+        self.GroupFinderWindow:Init()
     end
 
     table.sort(self.Modules, function(a, b)
