@@ -71,6 +71,7 @@ K.MENU_ITEMS = {
     { id = "D", text = "Dungeons", icon = "Interface\\Icons\\achievement_dungeon_classicdungeonmaster" },
     { id = "Q", text = "Gruppen", icon = "Interface\\Icons\\INV_Misc_Map_01" },
     { id = "G", text = "Allgemein", icon = "Interface\\AddOns\\Aeternum\\Media\\Emblem.tga", bg = { 0.19, 0.22, 0.21 } },
+    { id = "teams", text = "Raid-Teams", icon = "Interface\\Icons\\INV_Banner_02", leaderOnly = true },
 }
 S.inputCount = 0
 
@@ -602,6 +603,39 @@ local function OpenEdit(raid, defaultKind)
             f.cal = not f.cal
             f.ShowCal()
         end)
+        f.invGroup = CreateFrame("Frame", nil, f)
+        f.invGroup:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -426)
+        f.invGroup:SetSize(340, 92)
+        f.invKaderCheck = CreateFrame("CheckButton", "AeternumPlannerInvKaderCheck", f.invGroup, "UICheckButtonTemplate")
+        f.invKaderCheck:SetSize(24, 24)
+        f.invKaderCheck:SetPoint("TOPLEFT", f.invGroup, "TOPLEFT", 2, 0)
+        f.invKaderLabel = f.invGroup:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        f.invKaderLabel:SetPoint("LEFT", f.invKaderCheck, "RIGHT", 4, 0)
+        f.invKaderLabel:SetText("Gesamten Raid-Kader einladen")
+        f.invKaderLabel:SetTextColor(0.87, 0.89, 0.83)
+        f.invTeamCheck = CreateFrame("CheckButton", "AeternumPlannerInvTeamCheck", f.invGroup, "UICheckButtonTemplate")
+        f.invTeamCheck:SetSize(24, 24)
+        f.invTeamCheck:SetPoint("TOPLEFT", f.invGroup, "TOPLEFT", 2, -26)
+        f.invTeamLabel = f.invGroup:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        f.invTeamLabel:SetPoint("LEFT", f.invTeamCheck, "RIGHT", 4, 0)
+        f.invTeamLabel:SetText("Eigenes Raid-Team einladen (0)")
+        f.invTeamLabel:SetTextColor(0.87, 0.89, 0.83)
+        f.editTeamBtn = MakeButton(f.invGroup, "Team", 56, 20)
+        f.editTeamBtn:SetLook("plain")
+        f.editTeamBtn:SetPoint("TOPRIGHT", f.invGroup, "TOPRIGHT", -4, -28)
+        f.editTeamBtn:SetScript("OnClick", function()
+            f:Hide()
+            if type(RP.OpenTeams) == "function" then
+                RP.OpenTeams()
+            end
+        end)
+        f.invNoticeHint = f.invGroup:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        f.invNoticeHint:SetPoint("TOPLEFT", f.invGroup, "TOPLEFT", 6, -54)
+        f.invNoticeHint:SetWidth(328)
+        f.invNoticeHint:SetJustifyH("LEFT")
+        f.invNoticeHint:SetWordWrap(true)
+        f.invNoticeHint:SetTextColor(0.62, 0.66, 0.58)
+        f.invNoticeHint:SetText("Gildenleitung, Offiziere, andere Raid-Leads und Gildenbanker werden automatisch zur Kenntnisnahme informiert.")
         -- Standardbesetzung für einen neuen Termin (danach wie gewohnt änderbar)
         function f.ApplyDefaultNeed()
             if f.raidId then
@@ -649,6 +683,22 @@ local function OpenEdit(raid, defaultKind)
             for _, b in pairs(f.needBtns) do
                 Set(b)
             end
+            if f.invGroup and f.invGroup:IsShown() then
+                local teamList = RP.GetOwnTeam and RP.GetOwnTeam() or {}
+                local tc = #teamList
+                f.invTeamLabel:SetText(string.format("Eigenes Raid-Team einladen (%d)", tc))
+                Set(f.invKaderCheck)
+                f.invKaderCheck:SetEnabled(on)
+                f.invKaderLabel:SetAlpha(on and 1 or 0.4)
+                local teamOn = on and tc > 0
+                f.invTeamCheck:SetAlpha(teamOn and 1 or 0.4)
+                f.invTeamCheck:EnableMouse(teamOn)
+                f.invTeamCheck:SetEnabled(teamOn)
+                f.invTeamLabel:SetAlpha(teamOn and 1 or 0.4)
+                if tc == 0 then
+                    f.invTeamCheck:SetChecked(false)
+                end
+            end
         end
         function f.ShowKind()
             local kind = f.kind
@@ -693,6 +743,11 @@ local function OpenEdit(raid, defaultKind)
                     f.ShowNeed(role)
                 end
             end
+            local showInv = (not f.raidId) and (kind == "R") and IsLeader(OwnName())
+            if f.invGroup then
+                f.invGroup:SetShown(showInv)
+            end
+            f:SetHeight(showInv and 592 or 500)
             f.UpdateFields()
         end
         f.error = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
@@ -706,8 +761,8 @@ local function OpenEdit(raid, defaultKind)
             end
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:ClearLines()
-            GameTooltip:AddLine("Einladungsfenster", 1, 0.82, 0.30)
-            GameTooltip:AddLine("Raid-Kader, Raid-Lead, Offiziere, Gildenmeister und Gildenbanker sehen automatisch ein Einladungsfenster, sofern sie das Addon haben und es nicht deaktiviert haben.", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("Einladungen & Kenntnisnahme", 1, 0.82, 0.30)
+            GameTooltip:AddLine("Nur die oben gewählten Gruppen (Raid-Kader und/oder eigenes Raid-Team) erhalten eine direkte Einladung. Gildenleitung, Offiziere, andere Raid-Leads und Gildenbanker werden automatisch zur Kenntnisnahme informiert – außer sie stehen selbst im eingeladenen Raid-Team.", 0.9, 0.9, 0.9, true)
             GameTooltip:Show()
         end)
         f.save:SetScript("OnLeave", function()
@@ -747,11 +802,25 @@ local function OpenEdit(raid, defaultKind)
                 return
             end
             local note = Clean(f.noteBox:GetText(), K.NOTE_MAX)
+            local invKader, invTeam, sc = false, false, nil
+            if not f.raidId and kind == "R" and IsLeader(OwnName()) then
+                invKader = f.invKaderCheck and f.invKaderCheck:GetChecked() and true or false
+                invTeam = f.invTeamCheck and f.invTeamCheck:GetChecked() and true or false
+                if invKader and invTeam then
+                    sc = "B"
+                elseif invKader then
+                    sc = "K"
+                elseif invTeam then
+                    sc = "T"
+                else
+                    sc = "N"
+                end
+            end
             local ok, id
             local ids = {}
             local seriesId = count > 1 and NewId() or nil
             for k = 0, count - 1 do
-                local okK, idK = RP.SaveRaid(f.raidId, { title = title, ts = MakeTs(y, m, d + 7 * k, h, mi), note = note, need = (kind ~= "G") and f.need or nil, kind = kind, sr = seriesId })
+                local okK, idK = RP.SaveRaid(f.raidId, { title = title, ts = MakeTs(y, m, d + 7 * k, h, mi), note = note, need = (kind ~= "G") and f.need or nil, kind = kind, sr = seriesId, sc = sc })
                 if not okK then
                     f.error:SetText("Speichern nicht möglich (keine Berechtigung).")
                     return
@@ -761,6 +830,9 @@ local function OpenEdit(raid, defaultKind)
                     -- Ersteller ist automatisch angemeldet
                     local nr = Raids()[idK]
                     Respond(nr, "Y", RP.RoleFor and RP.RoleFor(nr) or nil)
+                    if invTeam and RP.InviteTeam and RP.GetOwnTeam then
+                        RP.InviteTeam(nr, RP.GetOwnTeam())
+                    end
                 end
                 if k == 0 then
                     ok, id = okK, idK
@@ -867,6 +939,12 @@ local function OpenEdit(raid, defaultKind)
         f.noteBox:SetText("")
         for _, role in ipairs(ROLE_ORDER) do
             f.need[role] = 0
+        end
+        if f.invKaderCheck then
+            f.invKaderCheck:SetChecked(true)
+        end
+        if f.invTeamCheck then
+            f.invTeamCheck:SetChecked(false)
         end
     end
     for _, role in ipairs(ROLE_ORDER) do
@@ -2314,10 +2392,24 @@ end
 -- Menü: Zähler (kommende Termine) und gewählte Ansicht
 local function RefreshMenu()
     detail.newBtn:SetShown(IsMember(OwnName()))
+    local canTeams = (I.CanViewTeams and I.CanViewTeams(OwnName())) or IsLeader(OwnName())
+    if not canTeams and S.mode == "teams" then
+        S.mode = "R"
+    end
     local counts = CountsByKind()
     local total = counts.R + counts.D + counts.Q + counts.G
     for id, b in pairs(menu.buttons) do
-        local n = id == "cal" and total or counts[id] or 0
+        local n
+        if id == "teams" then
+            b:SetShown(canTeams)
+            if IsLeader(OwnName()) and not (I.IsOfficerOrGM and I.IsOfficerOrGM(OwnName())) then
+                n = RP.GetOwnTeam and #RP.GetOwnTeam() or 0
+            else
+                n = RP.GetAllTeams and #RP.GetAllTeams() or 0
+            end
+        else
+            n = id == "cal" and total or counts[id] or 0
+        end
         b.count:SetText(tostring(n))
         local active = id == S.mode
         b:SetLook(active and "active" or "plain")
@@ -2348,8 +2440,23 @@ RefreshAll = function()
     end
     RefreshMenu()
     local showCal = S.mode == "cal"
+    local showTeams = S.mode == "teams"
     S.calView:SetShown(showCal)
-    board.panel:SetShown(not showCal)
+    if S.teamsView then
+        S.teamsView:SetShown(showTeams)
+    end
+    board.panel:SetShown(not showCal and not showTeams)
+    if showTeams then
+        for _, key in ipairs(LW.order) do
+            if LW.wins[key] then
+                LW.wins[key]:Hide()
+            end
+        end
+        if type(RP.RefreshTeamsView) == "function" then
+            RP.RefreshTeamsView()
+        end
+        return
+    end
     if showCal then
         LayoutCalendar()
         RefreshCalendar()
@@ -2458,6 +2565,14 @@ local function Build(parent)
     local area = CreateFrame("Frame", nil, parent)
     area:SetPoint("TOPLEFT", parent, "TOPLEFT", K.MENU_W + 14, 0)
     area:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+
+    -- Raid-Teams Ansicht (nur für Raid-Leads, Offiziere und Gildenleitung)
+    S.teamsView = CreateFrame("Frame", nil, area)
+    S.teamsView:SetAllPoints(area)
+    S.teamsView:Hide()
+    if type(RP.BuildTeamsView) == "function" then
+        RP.BuildTeamsView(S.teamsView)
+    end
 
     -- Kalenderansicht (füllt den ganzen Bereich)
     S.calView = CreateFrame("Frame", nil, area)
@@ -2893,6 +3008,16 @@ function RP.OpenRaid(id)
     board.scrollTo = id
     local t = Parts(raid.ts)
     S.selDate = { t.year, t.month, t.day }
+    ns.UI:OpenTab(K.MODULE_ID)
+    RefreshAll()
+end
+
+function RP.OpenTeams()
+    if not ((I.CanViewTeams and I.CanViewTeams(OwnName())) or IsLeader(OwnName())) then
+        return
+    end
+    S.mode = "teams"
+    S.selRaidId = nil
     ns.UI:OpenTab(K.MODULE_ID)
     RefreshAll()
 end

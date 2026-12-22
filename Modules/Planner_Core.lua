@@ -10,6 +10,8 @@ local _, ns = ...
 --   RP|S|id|name,rolle,status,t~...            Anmeldung eines Spielers (jeder nur für sich, neueste t gilt); status: Y angemeldet, V vorläufig, N abgelehnt
 --   RP|X|id|name|rolle|status|on|t|ed          externer Spieler im Roster (nicht in der Gilde/ohne Addon, nur Leiter); status Y/V/N
 --   RP|T|id|name|rolle|status|t|ed             Leiter setzt den Status eines Spielers (Y angemeldet, V vorläufig, N abgelehnt)
+--   RP|M|leader|t|teil/gesamt|name,...         Raid-Team eines Raid-Leads (Gilden-Sync, höchste t gilt)
+--   RP|MI|leader|t|name|info                   Name und Kurzinfo eines Raid-Teams (höchste t gilt)
 --   RP|Q                                       Anfrage nach dem aktuellen Stand (beim Login)
 
 -- Gespeichert wird weiterhin unter AeternumDB.raidplan (frühere Bezeichnung), damit vorhandene Daten bleiben.
@@ -21,10 +23,15 @@ K.MODULE_ID = "planner"
 
 -- Verwalten aller Termine: Gildenmeister, Offiziere, Raid-Lead (jeder Termin zusätzlich vom Ersteller)
 K.LEADER_RANKS = { ["Gildenmeister"] = true, ["Offizier"] = true, ["Raid-Lead"] = true }
+-- Übersicht über alle Raid-Teams: Gildenmeister und Offiziere
+K.OFFICER_RANKS = { ["Gildenmeister"] = true, ["Offizier"] = true }
 -- Zusätzlich wie Gildenmeister/Raid-Lead behandelt (zum Testen des Terminplaners)
 K.EXTRA_LEADERS = {}
 ns.TestLeaders = K.EXTRA_LEADERS -- leer; Testcharaktere hier eintragen (wirkt auch im Support)
-K.INVITED_RANKS = { ["Gildenmeister"] = true, ["Offizier"] = true, ["Raid-Lead"] = true, ["Raid-Kader"] = true, ["Gildenbanker"] = true }
+-- Standard-Einladezielgruppe "Gesamter Raid-Kader"
+K.KADER_RANKS = { ["Raid-Kader"] = true }
+-- Automatisch "Zur Kenntnisnahme" bei neuen Raids (außer wenn selbst im eingeladenen Raid-Team)
+K.NOTICE_RANKS = { ["Gildenmeister"] = true, ["Offizier"] = true, ["Raid-Lead"] = true, ["Gildenbanker"] = true }
 
 K.REMIND_LATER = 7200        -- "Später erinnern": 2 Stunden (oder nach dem nächsten Reload/Login)
 K.DAY_INTERVAL = 7200        -- am Termintag alle 2 Stunden ...
@@ -263,23 +270,74 @@ local function CanManage(raid, name)
     return raid.by == name and IsMember(name)
 end
 
-local function IsInvitedRank(name)
+local function IsOfficerOrGM(name)
     if K.EXTRA_LEADERS[name] then
         return true
     end
     local rank, index = RankOf(name)
-    return index == 0 or (rank ~= nil and K.INVITED_RANKS[rank] == true)
+    return index == 0 or (rank ~= nil and K.OFFICER_RANKS[rank] == true)
+end
+
+local function IsKaderRank(name)
+    local rank = RankOf(name)
+    return rank ~= nil and K.KADER_RANKS[rank] == true
+end
+
+local function IsNoticeRank(name)
+    if K.EXTRA_LEADERS[name] then
+        return true
+    end
+    local rank, index = RankOf(name)
+    return index == 0 or (rank ~= nil and K.NOTICE_RANKS[rank] == true)
+end
+
+local function CanViewTeams(name)
+    return IsLeader(name) or IsKaderRank(name) or IsNoticeRank(name)
+end
+
+local function IsExplicitlyInvited(raid, name)
+    local inv = raid and raid.inv and raid.inv[name]
+    return inv ~= nil and inv.on == true
+end
+
+-- Echte automatische Einladung (Annehmen/Vorläufig/Ablehnen-Popup)
+local function IsAutoInvited(raid, name)
+    if not raid or KindOf(raid) ~= "R" then
+        return false
+    end
+    if IsExplicitlyInvited(raid, name) then
+        return true
+    end
+    local sc = raid.sc or "K"
+    if sc == "K" or sc == "B" then
+        return IsKaderRank(name)
+    end
+    return false
+end
+
+-- "Zur Kenntnisnahme"-Popup für Gildenleitung, Offiziere, andere Raid-Leads und Gildenbanker,
+-- sofern sie nicht Ersteller und nicht selbst regulär ins Raid-Team eingeladen sind
+local function IsNoticeTarget(raid, name)
+    if not raid or KindOf(raid) ~= "R" or raid.by == name then
+        return false
+    end
+    if not IsNoticeRank(name) or IsAutoInvited(raid, name) then
+        return false
+    end
+    return true
 end
 
 local function IsEligible(raid, name)
     if raid and KindOf(raid) ~= "R" then
         return true -- Dungeons und allgemeine Termine stehen allen Mitgliedern offen
     end
-    if IsInvitedRank(name) then
+    if IsAutoInvited(raid, name) then
         return true
     end
-    local inv = raid and raid.inv and raid.inv[name]
-    return inv ~= nil and inv.on == true
+    if IsNoticeRank(name) then
+        return true -- Gildenleitung, Offiziere, Raid-Leads und Gildenbanker dürfen sich bei Bedarf auch selbst anmelden
+    end
+    return false
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -302,6 +360,9 @@ local function DB()
     end
     if type(d.role) ~= "table" then
         d.role = {}
+    end
+    if type(d.teams) ~= "table" then
+        d.teams = {}
     end
     return d
 end
@@ -686,11 +747,23 @@ local function BuildPopup()
     popup.later = MakeButton(popup, "Später erinnern", 118, 28)
     popup.later:SetLook("plain")
     popup.later:SetPoint("BOTTOMLEFT", popup, "BOTTOMLEFT", 22, 16)
+    local function MarkNoticed(id)
+        local raid = id and Raids()[id]
+        for _, r in ipairs(raid and RP.SeriesRaids(raid) or { { id = id } }) do
+            if r.id then
+                Mine(r.id).noticed = true
+            end
+        end
+    end
+
     popup.open = MakeButton(popup, "Termin öffnen", 100, 28)
     popup.open:SetLook("plain")
     popup.open:SetScript("OnClick", function()
         local item = S.popupCurrent
         local id = item and item.openId
+        if item and item.kind == "notice" then
+            MarkNoticed(item.id)
+        end
         ClosePopup()
         if id and RP.OpenRaid then
             RP.OpenRaid(id)
@@ -761,7 +834,13 @@ local function BuildPopup()
         end
         ClosePopup()
     end)
-    popup.ok:SetScript("OnClick", ClosePopup)
+    popup.ok:SetScript("OnClick", function()
+        local item = S.popupCurrent
+        if item and item.kind == "notice" then
+            MarkNoticed(item.id)
+        end
+        ClosePopup()
+    end)
     SetTip(popup.accept, "Annehmen", "Du nimmst teil, mit der oben gewählten Rolle.")
     SetTip(popup.maybe, "Vorläufig", "Du kommst voraussichtlich, bist aber noch nicht sicher. Mit der oben gewählten Rolle.")
     SetTip(popup.decline, "Ablehnen", "Du nimmst nicht teil.")
@@ -803,6 +882,7 @@ function RP.ShowPopup(item)
     popup.text:SetText(item.text or "")
     popup.hint:SetText("")
     local isInvite = item.kind == "invite"
+    local isNotice = item.kind == "notice"
     for _, b in pairs(popup.roleButtons) do
         b:SetShown(isInvite)
     end
@@ -811,6 +891,9 @@ function RP.ShowPopup(item)
     popup.maybe:SetShown(isInvite)
     popup.later:SetShown(isInvite)
     popup.ok:SetShown(not isInvite)
+    if popup.ok.label then
+        popup.ok.label:SetText(isNotice and "Zur Kenntnis genommen" or "OK")
+    end
     local canMute = item.remindId ~= nil
     local canOpen = item.openId ~= nil
     popup.noMore:SetShown(canMute)
@@ -820,10 +903,12 @@ function RP.ShowPopup(item)
     popup.open:SetShown(canOpen)
     popup.roleLabel:SetShown(isInvite)
     local height = 214
+    local th = tonumber(popup.title:GetStringHeight())
+    local xh = tonumber(popup.text:GetStringHeight())
+    local textBottom = 56 + (th and th > 0 and th or 18) + 10 + (xh and xh > 0 and xh or 14)
     if isInvite then
         -- kompakt: alles von oben nach Textlänge anordnen, keine festen Leerräume
-        local th, xh = tonumber(popup.title:GetStringHeight()), tonumber(popup.text:GetStringHeight())
-        local y0 = 56 + (th and th > 0 and th or 18) + 10 + (xh and xh > 0 and xh or 14) + 12
+        local y0 = textBottom + 12
         popup.roleLabel:ClearAllPoints()
         popup.roleLabel:SetPoint("TOPLEFT", popup, "TOPLEFT", 22, -(y0 + 2))
         popup.hint:ClearAllPoints()
@@ -854,18 +939,22 @@ function RP.ShowPopup(item)
         if canOpen then
             popup.open:SetWidth(378)
             popup.open:SetPoint("BOTTOMLEFT", popup, "BOTTOMLEFT", 22, 52)
-            height = 250
+            height = math.max(250, math.ceil(textBottom + 104))
+        else
+            height = math.max(height, math.ceil(textBottom + 68))
         end
     elseif canOpen then
         popup.ok:SetPoint("BOTTOMLEFT", popup, "BOTTOMLEFT", 22, 16)
-        popup.ok:SetWidth(178)
-        popup.open:SetWidth(178)
+        popup.ok:SetWidth(isNotice and 202 or 178)
+        popup.open:SetWidth(isNotice and 170 or 178)
         popup.open:SetPoint("BOTTOMRIGHT", popup, "BOTTOMRIGHT", -22, 16)
+        height = math.max(height, math.ceil(textBottom + 72))
     else
         popup.ok:SetPoint("BOTTOM", popup, "BOTTOM", 0, 16)
         popup.ok:SetWidth(150)
+        height = math.max(height, math.ceil(textBottom + 68))
     end
-    popup:SetWidth(isInvite and 500 or 420)
+    popup:SetWidth(isInvite and 500 or (isNotice and 430 or 420))
     popup:SetHeight(height)
     if isInvite then
         S.popupRole = DefaultRole()
@@ -911,6 +1000,28 @@ local function InviteText(raid)
         text = text .. string.format("\n\nSerientermin (%d Termine): Du wirst automatisch bei allen Terminen angemeldet. Einzelne Termine änderst du danach beim jeweiligen Termin selbst.", #RP.SeriesRaids(raid))
     end
     return text
+end
+
+local function NoticeText(raid)
+    local lines = { DateStr(raid.ts) }
+    lines[#lines + 1] = "Raid-Lead: " .. ((raid.by and raid.by ~= "") and raid.by or "-")
+    local sc = raid.sc or "K"
+    if sc == "K" then
+        lines[#lines + 1] = "Eingeladen: Gesamter Raid-Kader"
+    elseif sc == "T" then
+        lines[#lines + 1] = "Eingeladen: Eigenes Raid-Team"
+    elseif sc == "B" then
+        lines[#lines + 1] = "Eingeladen: Raid-Kader & eigenes Raid-Team"
+    else
+        lines[#lines + 1] = "Eingeladen: Keine automatische Einladung"
+    end
+    if raid.note and raid.note ~= "" then
+        lines[#lines + 1] = raid.note
+    end
+    if raid.sr then
+        lines[#lines + 1] = string.format("\nSerientermin (%d Termine).", #RP.SeriesRaids(raid))
+    end
+    return table.concat(lines, "\n")
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -970,6 +1081,8 @@ local function ApplyRaid(d, silent)
     r.need = ParseNeed(d.need)
     r.kind = KIND_NAME[d.kind] and d.kind or "R"
     r.sr = (type(d.sr) == "string" and #d.sr >= 1 and #d.sr <= 16 and d.sr:match("^[%w]+$")) and d.sr or r.sr
+    local sc = (d.sc == "K" or d.sc == "T" or d.sc == "B" or d.sc == "N") and d.sc or nil
+    r.sc = sc or (old and old.sc) or "K"
     raids[d.id] = r
     if old and not silent then
         NoticeChange(r, prevTs, prevSt)
@@ -1097,8 +1210,11 @@ end
 
 local function SendRaid(r, channel, target)
     local parts = { "R", r.id, r.rev, r.ts, r.st, r.ed or "", r.by or "", r.title, r.note or "", NeedString(r.need), KindOf(r) }
-    if r.sr then
-        parts[#parts + 1] = r.sr -- Serien-Kennung (nur bei Serienterminen)
+    if r.sr or (r.sc and r.sc ~= "K") then
+        parts[#parts + 1] = r.sr or "" -- Serien-Kennung (nur bei Serienterminen)
+        if r.sc and r.sc ~= "K" then
+            parts[#parts + 1] = r.sc -- Einlade-Zielgruppe (fehlt = "K")
+        end
     end
     Send(table.concat(parts, "|"), channel, target)
 end
@@ -1145,6 +1261,259 @@ local function SendAll(target)
             SendSignups(r.id, entries, "WHISPER", target)
         end
     end
+    for leader, rec in pairs(DB().teams) do
+        if type(rec) == "table" then
+            if (tonumber(rec.t) or 0) > 0 then
+                RP.SendTeam(leader, rec, "WHISPER", target)
+            end
+            if (tonumber(rec.it) or 0) > 0 then
+                RP.SendTeamMeta(leader, rec, "WHISPER", target)
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Raid-Teams (je Raid-Lead, gildenweit synchronisiert)
+-- ---------------------------------------------------------------------------------------------
+
+S.teamBuf = {}
+local function SortedTeamNames(map)
+    local out = {}
+    if type(map) == "table" then
+        for name, on in pairs(map) do
+            if on and type(name) == "string" and name ~= "" then
+                out[#out + 1] = name
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        return ns:LowerUTF8(a) < ns:LowerUTF8(b)
+    end)
+    return out
+end
+
+local function ApplyTeam(leader, t, names)
+    if type(leader) ~= "string" or leader == "" or #leader > 32 or leader:find("[%c|,;~]") or type(t) ~= "number" or t <= 0 then
+        return false
+    end
+    local teams = DB().teams
+    local old = teams[leader]
+    if type(old) == "table" and (tonumber(old.t) or 0) >= t then
+        return false
+    end
+    local map = {}
+    if type(names) == "table" then
+        local n = 0
+        for _, name in ipairs(names) do
+            if type(name) == "string" and name ~= "" and #name <= 32 and not name:find("[%c|,;~]") and not map[name] then
+                n = n + 1
+                if n > 60 then
+                    break
+                end
+                map[name] = true
+            end
+        end
+    end
+    teams[leader] = {
+        t = t,
+        m = map,
+        name = (type(old) == "table" and type(old.name) == "string") and old.name or "",
+        info = (type(old) == "table" and type(old.info) == "string") and old.info or "",
+        it = (type(old) == "table" and tonumber(old.it)) or 0,
+    }
+    return true
+end
+
+local function ApplyTeamMeta(leader, t, teamName, teamInfo)
+    if type(leader) ~= "string" or leader == "" or #leader > 32 or leader:find("[%c|,;~]") or type(t) ~= "number" or t <= 0 then
+        return false
+    end
+    local teams = DB().teams
+    local old = teams[leader]
+    if type(old) == "table" and (tonumber(old.it) or 0) >= t then
+        return false
+    end
+    local rec = type(old) == "table" and old or { t = 0, m = {} }
+    rec.name = Clean(teamName, 30)
+    rec.info = Clean(teamInfo, 120)
+    rec.it = t
+    teams[leader] = rec
+    return true
+end
+
+function RP.SendTeamMeta(leader, rec, channel, target)
+    if type(leader) ~= "string" or leader == "" or type(rec) ~= "table" then
+        return
+    end
+    local it = tonumber(rec.it) or 0
+    if it <= 0 then
+        return
+    end
+    Send(table.concat({ "MI", leader, it, Clean(rec.name, 30), Clean(rec.info, 120) }, "|"), channel, target)
+end
+
+function RP.SendTeam(leader, rec, channel, target)
+    if type(leader) ~= "string" or leader == "" or type(rec) ~= "table" then
+        return
+    end
+    local t = tonumber(rec.t) or 0
+    if t <= 0 then
+        return
+    end
+    local names = SortedTeamNames(rec.m)
+    local chunks = {}
+    local current = ""
+    for _, name in ipairs(names) do
+        if current ~= "" and #current + #name + 1 > 180 then
+            chunks[#chunks + 1] = current
+            current = name
+        elseif current == "" then
+            current = name
+        else
+            current = current .. "," .. name
+        end
+    end
+    chunks[#chunks + 1] = current
+    local total = #chunks
+    for i, chunk in ipairs(chunks) do
+        Send(table.concat({ "M", leader, t, i .. "/" .. total, chunk }, "|"), channel, target)
+    end
+end
+
+function RP.GetTeam(leader)
+    if type(leader) ~= "string" or leader == "" then
+        return {}, {}, 0, "", "", 0
+    end
+    local rec = DB().teams[leader]
+    if type(rec) ~= "table" then
+        return {}, {}, 0, "", "", 0
+    end
+    local map = type(rec.m) == "table" and rec.m or {}
+    return SortedTeamNames(map), map, tonumber(rec.t) or 0,
+        (type(rec.name) == "string" and rec.name or ""),
+        (type(rec.info) == "string" and rec.info or ""),
+        tonumber(rec.it) or 0
+end
+
+function RP.GetOwnTeam()
+    return RP.GetTeam(OwnName())
+end
+
+function RP.GetAllTeams()
+    local out = {}
+    for leader, rec in pairs(DB().teams) do
+        if type(leader) == "string" and leader ~= "" and type(rec) == "table" then
+            local members = SortedTeamNames(rec.m)
+            local tName = type(rec.name) == "string" and rec.name or ""
+            local tInfo = type(rec.info) == "string" and rec.info or ""
+            local t = tonumber(rec.t) or 0
+            local it = tonumber(rec.it) or 0
+            if #members > 0 or tName ~= "" or tInfo ~= "" then
+                out[#out + 1] = {
+                    leader = leader,
+                    members = members,
+                    count = #members,
+                    t = t,
+                    name = tName,
+                    info = tInfo,
+                    it = it,
+                    updatedAt = math.max(t, it),
+                }
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        return ns:LowerUTF8(a.leader) < ns:LowerUTF8(b.leader)
+    end)
+    return out
+end
+
+function RP.SetTeamMeta(teamName, teamInfo)
+    local own = OwnName()
+    if own == "" or not IsLeader(own) then
+        return false
+    end
+    local teams = DB().teams
+    local rec = teams[own]
+    if type(rec) ~= "table" then
+        rec = { t = 0, m = {} }
+        teams[own] = rec
+    end
+    rec.name = Clean(teamName, 30)
+    rec.info = Clean(teamInfo, 120)
+    rec.it = math.max((tonumber(rec.it) or 0) + 1, Now())
+    RP.SendTeamMeta(own, rec)
+    if RefreshAll then
+        RefreshAll()
+    end
+    return true
+end
+
+function RP.SetTeamMember(charName, on)
+    local own = OwnName()
+    if own == "" or not IsLeader(own) or type(charName) ~= "string" then
+        return false
+    end
+    local name = (type(ns.ResolveGuildMemberName) == "function" and ns:ResolveGuildMemberName(charName)) or Clean(charName, 32)
+    if not name or name == "" or name:find("[%c|,;~]") then
+        return false
+    end
+    local teams = DB().teams
+    local rec = teams[own]
+    if type(rec) ~= "table" then
+        rec = { t = 0, m = {} }
+        teams[own] = rec
+    end
+    if type(rec.m) ~= "table" then
+        rec.m = {}
+    end
+    if (on and rec.m[name]) or (not on and not rec.m[name]) then
+        return false
+    end
+    if on then
+        local n = 0
+        for _ in pairs(rec.m) do
+            n = n + 1
+        end
+        if n >= 60 then
+            return false
+        end
+        rec.m[name] = true
+    else
+        rec.m[name] = nil
+    end
+    rec.t = math.max((tonumber(rec.t) or 0) + 1, Now())
+    RP.SendTeam(own, rec)
+    if RefreshAll then
+        RefreshAll()
+    end
+    return true
+end
+
+function RP.InviteTeam(raid, names)
+    local own = OwnName()
+    if not raid or not CanManage(raid, own) or type(names) ~= "table" then
+        return 0
+    end
+    local count = 0
+    for _, raw in ipairs(names) do
+        local name = (type(ns.ResolveGuildMemberName) == "function" and ns:ResolveGuildMemberName(raw)) or raw
+        if type(name) == "string" and name ~= "" and name ~= own then
+            local t = Now()
+            local old = raid.inv[name]
+            if old and old.t >= t then
+                t = old.t + 1
+            end
+            ApplyInvite(raid, name, true, t)
+            Send(table.concat({ "I", raid.id, name, "1", t, own }, "|"))
+            count = count + 1
+        end
+    end
+    if count > 0 and RefreshAll then
+        RefreshAll()
+    end
+    return count
 end
 
 S.lastReply = {}
@@ -1166,7 +1535,7 @@ local function OnMessage(parts, channel, shortSender)
     if op == "R" then
         local d = {
             id = parts[3], rev = tonumber(parts[4]), ts = tonumber(parts[5]), st = parts[6],
-            ed = parts[7], by = parts[8], title = parts[9], note = parts[10], need = parts[11], kind = parts[12], sr = parts[13],
+            ed = parts[7], by = parts[8], title = parts[9], note = parts[10], need = parts[11], kind = parts[12], sr = parts[13], sc = parts[14],
         }
         local known = Raids()[d.id or ""]
         -- neuer Termin: der Bearbeiter ist der Ersteller; sonst Ersteller laut Nachricht
@@ -1219,8 +1588,45 @@ local function OnMessage(parts, channel, shortSender)
                 end
             end
         end
+    elseif op == "M" then
+        local leader = parts[3]
+        local t = tonumber(parts[4])
+        local partStr, totalStr = tostring(parts[5] or ""):match("^(%d+)/(%d+)$")
+        local part, total = tonumber(partStr), tonumber(totalStr)
+        local chunk = parts[6] or ""
+        if type(leader) == "string" and leader ~= "" and t and t > 0 and part and total and total >= 1 and total <= 12 and part >= 1 and part <= total
+            and IsLeader(leader) and (channel == "WHISPER" or from == leader) then
+            local bkey = leader .. ":" .. t
+            local buf = S.teamBuf[bkey]
+            if not buf or buf.total ~= total then
+                buf = { total = total, got = 0, parts = {} }
+                S.teamBuf[bkey] = buf
+            end
+            if buf.parts[part] == nil then
+                buf.parts[part] = chunk
+                buf.got = buf.got + 1
+            end
+            if buf.got >= total then
+                S.teamBuf[bkey] = nil
+                local joined = table.concat(buf.parts, ",")
+                local list = {}
+                for name in joined:gmatch("[^,]+") do
+                    if name ~= "" then
+                        list[#list + 1] = name
+                    end
+                end
+                changed = ApplyTeam(leader, t, list)
+            end
+        end
+    elseif op == "MI" then
+        local leader = parts[3]
+        local t = tonumber(parts[4])
+        if type(leader) == "string" and leader ~= "" and t and t > 0
+            and IsLeader(leader) and (channel == "WHISPER" or from == leader) then
+            changed = ApplyTeamMeta(leader, t, parts[5] or "", parts[6] or "")
+        end
     elseif op == "Q" then
-        if from ~= OwnName() and CountRaids() > 0 and (S.lastReply[from] or 0) + 90 < Now() then
+        if from ~= OwnName() and (CountRaids() > 0 or #RP.GetAllTeams() > 0) and (S.lastReply[from] or 0) + 90 < Now() then
             S.lastReply[from] = Now()
             local delay = 2 + math.random() * 10
             if ns.Sync and ns.Sync.After then
@@ -1491,6 +1897,7 @@ function RP.SaveRaid(id, fields)
         need = fields.need ~= nil and NeedString(fields.need) or NeedString(old and old.need),
         kind = fields.kind or (old and old.kind) or "R",
         sr = fields.sr or (old and old.sr),
+        sc = fields.sc or (old and old.sc) or "K",
     }
     if not ApplyRaid(d, true) then
         return false
@@ -2144,21 +2551,33 @@ local function CheckReminders()
         if raid.st == "A" and raid.ts > now and not m.muted then
             local st = StatusOf(raid, own)
             local seriesResp = raid.sr and Mine("s:" .. raid.sr).resp
-            if st == nil and seriesResp and IsEligible(raid, own) then
+            if st == nil and seriesResp and IsAutoInvited(raid, own) then
                 -- später eingetroffener Termin einer Serie, auf die schon geantwortet wurde
                 Respond(raid, seriesResp.st, seriesResp.role)
-            elseif st == nil and IsEligible(raid, own) and KindOf(raid) == "R" and GetOption("invite") then
+            elseif st == nil and IsAutoInvited(raid, own) and KindOf(raid) == "R" and GetOption("invite") then
                 -- bei einer Serie nur ein Fenster: für den ersten noch offenen Termin
                 local lead = true
                 if raid.sr then
                     for _, r in ipairs(RP.SeriesRaids(raid)) do
-                        if r.id ~= raid.id and r.ts < raid.ts and StatusOf(r, own) == nil and IsEligible(r, own) then
+                        if r.id ~= raid.id and r.ts < raid.ts and StatusOf(r, own) == nil and IsAutoInvited(r, own) then
                             lead = false
                         end
                     end
                 end
                 if lead and (not m.remindAt or now >= m.remindAt) then
                     QueuePopup({ key = "inv:" .. id, kind = "invite", id = id, remindId = id, openId = id, title = "Raidtermin: " .. raid.title, text = InviteText(raid) })
+                end
+            elseif st == nil and not m.noticed and IsNoticeTarget(raid, own) and KindOf(raid) == "R" and GetOption("notice") then
+                local lead = true
+                if raid.sr then
+                    for _, r in ipairs(RP.SeriesRaids(raid)) do
+                        if r.id ~= raid.id and r.ts < raid.ts and StatusOf(r, own) == nil and not Mine(r.id).noticed and IsNoticeTarget(r, own) then
+                            lead = false
+                        end
+                    end
+                end
+                if lead then
+                    QueuePopup({ key = "ntc:" .. id, kind = "notice", id = id, openId = id, title = "Zur Kenntnisnahme: " .. raid.title, text = NoticeText(raid) })
                 end
             elseif st == "Y" or st == "V" then
                 local interval, stage = ReminderInterval(raid, now)
@@ -2270,7 +2689,13 @@ RP.I = {
     Parts = Parts,
     TimeStr = TimeStr,
     DateStr = DateStr,
+    RankOf = RankOf,
     IsLeader = IsLeader,
+    IsOfficerOrGM = IsOfficerOrGM,
+    IsKaderRank = IsKaderRank,
+    IsNoticeRank = IsNoticeRank,
+    CanViewTeams = CanViewTeams,
+    IsAutoInvited = IsAutoInvited,
     IsMember = IsMember,
     CanManage = CanManage,
     IsEligible = IsEligible,

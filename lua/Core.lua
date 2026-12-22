@@ -419,7 +419,7 @@ function ns:ResetUISettings()
     AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
     AeternumDB.lastTab = DEFAULT_TAB_ID
     if ns.Planner and ns.Planner.SetOption then
-        for _, key in ipairs({ "invite", "day", "hour", "soon" }) do
+        for _, key in ipairs({ "invite", "notice", "day", "hour", "soon" }) do
             ns.Planner.SetOption(key, true)
         end
     end

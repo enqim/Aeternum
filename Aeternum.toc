@@ -35,6 +35,7 @@ Modules\BiS.lua
 Modules\GroupFinder.lua
 Modules\Planner_Core.lua
 Modules\Planner_UI.lua
+Modules\Planner_Teams.lua
 Modules\RecipeBook.lua
 Modules\Members.lua
 Modules\Statistics.lua
