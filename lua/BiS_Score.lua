@@ -1,0 +1,1516 @@
+local _, ns = ...
+
+-- Aeternum BiS-Readiness-Score (0 bis 10.000, entspricht 0,00 % bis 100,00 %).
+-- Eigenständiges Berechnungsmodul:
+--   * Kombiniert direkte BiS-Treffer (löst Trinket-/Proc-/Relikt-Probleme) mit
+--     Spec-gewichteten Stat-Vergleichen (live via GetItemStats + API-Fallback aus BiS_Gear.lua).
+--   * Verzauberungen werden getrennt ausgewiesen (enchanted / enchantTotal).
+--   * Zunächst rein lokal; equipmentOverride, SavedVariables-Snapshot und Callbacks
+--     ermöglichen spätere Erweiterungen (Profil, Sync, Gilden-/Raid-Übersicht).
+
+ns.BiSScore = ns.BiSScore or {}
+local S = ns.BiSScore
+
+S.VERSION = 1
+S.SCALE_MAX = 10000
+
+-- Slot-Definitionen in Charakterfenster-Reihenfolge
+S.SLOT_DEFS = {
+    { key = "head",      token = "HeadSlot",          enchantKey = "head",      label = "Kopf",               weight = 1.00 },
+    { key = "neck",      token = "NeckSlot",          enchantKey = "neck",      label = "Hals",               weight = 0.56 },
+    { key = "shoulders", token = "ShoulderSlot",      enchantKey = "shoulders", label = "Schultern",          weight = 0.75 },
+    { key = "back",      token = "BackSlot",          enchantKey = "back",      label = "Rücken",             weight = 0.56 },
+    { key = "chest",     token = "ChestSlot",         enchantKey = "chest",     label = "Brust",              weight = 1.00 },
+    { key = "wrists",    token = "WristSlot",         enchantKey = "wrists",    label = "Handgelenke",        weight = 0.56 },
+    { key = "hands",     token = "HandsSlot",         enchantKey = "hands",     label = "Hände",              weight = 0.75 },
+    { key = "waist",     token = "WaistSlot",         enchantKey = "waist",     label = "Taille",             weight = 0.75 },
+    { key = "legs",      token = "LegsSlot",          enchantKey = "legs",      label = "Beine",              weight = 1.00 },
+    { key = "feet",      token = "FeetSlot",          enchantKey = "feet",      label = "Füße",               weight = 0.75 },
+    { key = "finger1",   token = "Finger0Slot",       enchantKey = nil,         label = "Ring 1",             weight = 0.56 },
+    { key = "finger2",   token = "Finger1Slot",       enchantKey = nil,         label = "Ring 2",             weight = 0.56 },
+    { key = "trinket1",  token = "Trinket0Slot",      enchantKey = nil,         label = "Schmuck 1",          weight = 0.80 },
+    { key = "trinket2",  token = "Trinket1Slot",      enchantKey = nil,         label = "Schmuck 2",          weight = 0.80 },
+    { key = "mainhand",  token = "MainHandSlot",      enchantKey = "weapon",    label = "Waffe",              weight = 1.50 },
+    { key = "offhand",   token = "SecondaryHandSlot", enchantKey = "shield",    label = "Schild / Nebenhand", weight = 0.70 },
+    { key = "ranged",    token = "RangedSlot",        enchantKey = "ranged",    label = "Fernkampf",          weight = 0.55 },
+}
+
+local SLOT_DEF_BY_KEY = {}
+for _, def in ipairs(S.SLOT_DEFS) do
+    SLOT_DEF_BY_KEY[def.key] = def
+end
+
+-- Verzauberungs-Slots -> Anzeige-Label & zugehöriger Gear-Key
+local ENCHANT_SLOT_INFO = {
+    head      = { gearKey = "head",     token = "HeadSlot",          label = "Kopf" },
+    neck      = { gearKey = "neck",     token = "NeckSlot",          label = "Hals" },
+    shoulders = { gearKey = "shoulders",token = "ShoulderSlot",      label = "Schultern" },
+    back      = { gearKey = "back",     token = "BackSlot",          label = "Rücken" },
+    chest     = { gearKey = "chest",    token = "ChestSlot",         label = "Brust" },
+    wrists    = { gearKey = "wrists",   token = "WristSlot",         label = "Handgelenke" },
+    hands     = { gearKey = "hands",    token = "HandsSlot",         label = "Hände" },
+    legs      = { gearKey = "legs",     token = "LegsSlot",          label = "Beine" },
+    feet      = { gearKey = "feet",     token = "FeetSlot",          label = "Füße" },
+    weapon    = { gearKey = "mainhand", token = "MainHandSlot",      label = "Waffe" },
+    shield    = { gearKey = "offhand",  token = "SecondaryHandSlot", label = "Schild / Nebenhand" },
+    ranged    = { gearKey = "ranged",   token = "RangedSlot",        label = "Fernkampf" },
+}
+
+local ENCHANT_ORDER = {
+    "head", "neck", "shoulders", "back", "chest", "wrists",
+    "hands", "legs", "feet", "weapon", "shield", "ranged",
+}
+
+-- Stat-Gewichte je Klasse & Spezialisierung (WoW: Forever, Stufe 60, Rating-Skala).
+-- Hinweis: Caster/Heiler gewichten sowohl crit/hit/haste als auch spellCrit/spellHit/spellHaste,
+-- weil Forever Items teilweise allgemeine Ratings nutzen. Heiler gewichten heal und sp.
+S.SPEC_WEIGHTS = {
+    WARRIOR = {
+        protection = {
+            str = 1.6, agi = 1.2, sta = 2.6, ap = 0.7, hit = 2.4, crit = 1.3, haste = 0.9,
+            exp = 2.6, arp = 0.5, def = 2.2, dodge = 1.7, parry = 1.7, block = 1.3, bv = 0.7,
+            armor = 0.08, dps = 3.2,
+        },
+        arms = {
+            str = 2.4, agi = 1.5, sta = 0.5, ap = 1.0, hit = 2.8, crit = 2.2, haste = 1.5,
+            exp = 2.1, arp = 1.4, dps = 6.5,
+        },
+        fury = {
+            str = 2.4, agi = 1.6, sta = 0.4, ap = 1.0, hit = 3.0, crit = 2.2, haste = 1.7,
+            exp = 2.4, arp = 1.4, dps = 6.8,
+        },
+    },
+    PALADIN = {
+        holy = {
+            int = 2.0, spi = 0.9, sta = 0.4, heal = 1.6, sp = 1.4, mp5 = 2.8,
+            crit = 1.5, spellCrit = 1.5, haste = 1.0, spellHaste = 1.0,
+        },
+        protection = {
+            str = 1.4, agi = 0.8, sta = 2.5, int = 1.2, spi = 0.3, sp = 1.8, heal = 0.5,
+            ap = 0.4, hit = 1.9, spellHit = 1.4, crit = 0.9, spellCrit = 0.9, haste = 0.7,
+            spellHaste = 0.7, exp = 1.8, def = 2.2, dodge = 1.6, parry = 1.6, block = 1.4,
+            bv = 0.8, mp5 = 1.0, armor = 0.08, dps = 2.5,
+        },
+        retribution = {
+            str = 2.4, agi = 1.4, sta = 0.5, int = 0.8, ap = 1.0, sp = 0.8, hit = 2.7,
+            spellHit = 0.8, crit = 2.1, spellCrit = 0.7, haste = 1.5, spellHaste = 0.5,
+            exp = 2.0, arp = 0.9, mp5 = 0.5, dps = 6.2,
+        },
+    },
+    HUNTER = {
+        beastmastery = {
+            agi = 2.4, str = 0.4, sta = 0.4, int = 0.9, spi = 0.3, ap = 1.0, rap = 1.1,
+            hit = 2.8, crit = 2.1, haste = 1.6, arp = 1.1, mp5 = 0.6, dps = 6.5,
+        },
+        marksmanship = {
+            agi = 2.5, str = 0.4, sta = 0.4, int = 1.0, spi = 0.3, ap = 1.0, rap = 1.2,
+            hit = 2.8, crit = 2.2, haste = 1.6, arp = 1.2, mp5 = 0.6, dps = 6.8,
+        },
+        survival = {
+            agi = 2.6, str = 0.5, sta = 0.6, int = 0.9, spi = 0.3, ap = 1.0, rap = 1.1,
+            hit = 2.8, crit = 2.3, haste = 1.5, arp = 1.1, mp5 = 0.6, dps = 6.4,
+        },
+    },
+    ROGUE = {
+        assassination = {
+            agi = 2.4, str = 1.1, sta = 0.4, ap = 1.0, hit = 2.9, crit = 2.0, haste = 1.9,
+            exp = 2.2, arp = 1.1, dps = 6.6,
+        },
+        combat = {
+            agi = 2.4, str = 1.2, sta = 0.4, ap = 1.0, hit = 2.9, crit = 2.1, haste = 2.0,
+            exp = 2.5, arp = 1.3, dps = 6.8,
+        },
+        subtlety = {
+            agi = 2.5, str = 1.1, sta = 0.4, ap = 1.0, hit = 2.7, crit = 2.2, haste = 1.7,
+            exp = 2.1, arp = 1.3, dps = 6.5,
+        },
+    },
+    PRIEST = {
+        discipline = {
+            int = 1.9, spi = 1.8, sta = 0.5, heal = 1.6, sp = 1.4, mp5 = 2.7,
+            crit = 1.2, spellCrit = 1.2, haste = 1.3, spellHaste = 1.3,
+        },
+        holy = {
+            int = 1.9, spi = 2.0, sta = 0.4, heal = 1.7, sp = 1.4, mp5 = 2.6,
+            crit = 1.2, spellCrit = 1.2, haste = 1.1, spellHaste = 1.1,
+        },
+        shadow = {
+            int = 1.4, spi = 0.9, sta = 0.5, sp = 1.9, hit = 2.5, spellHit = 2.5,
+            crit = 1.4, spellCrit = 1.4, haste = 1.6, spellHaste = 1.6, mp5 = 1.0,
+        },
+    },
+    SHAMAN = {
+        elemental = {
+            int = 1.6, spi = 0.6, sta = 0.4, sp = 1.9, hit = 2.5, spellHit = 2.5,
+            crit = 1.9, spellCrit = 1.9, haste = 1.6, spellHaste = 1.6, mp5 = 1.2,
+        },
+        enhancement = {
+            str = 2.1, agi = 1.5, sta = 0.5, int = 1.0, ap = 1.0, sp = 0.9, hit = 2.6,
+            spellHit = 0.9, crit = 2.0, spellCrit = 0.7, haste = 1.7, spellHaste = 0.6,
+            exp = 2.0, arp = 1.0, mp5 = 0.5, dps = 6.2,
+        },
+        restoration = {
+            int = 1.8, spi = 0.8, sta = 0.4, heal = 1.7, sp = 1.4, mp5 = 3.0,
+            crit = 1.3, spellCrit = 1.3, haste = 1.3, spellHaste = 1.3,
+        },
+    },
+    MAGE = {
+        frost = {
+            int = 1.6, spi = 0.7, sta = 0.4, sp = 1.9, hit = 2.6, spellHit = 2.6,
+            crit = 1.6, spellCrit = 1.6, haste = 1.7, spellHaste = 1.7, mp5 = 0.8,
+        },
+        arcane = {
+            int = 2.0, spi = 1.0, sta = 0.4, sp = 1.8, hit = 2.5, spellHit = 2.5,
+            crit = 1.6, spellCrit = 1.6, haste = 1.7, spellHaste = 1.7, mp5 = 1.2,
+        },
+        fire = {
+            int = 1.5, spi = 0.6, sta = 0.4, sp = 1.9, hit = 2.6, spellHit = 2.6,
+            crit = 2.0, spellCrit = 2.0, haste = 1.5, spellHaste = 1.5, mp5 = 0.8,
+        },
+    },
+    WARLOCK = {
+        affliction = {
+            int = 1.4, spi = 0.8, sta = 0.7, sp = 2.0, hit = 2.6, spellHit = 2.6,
+            crit = 1.3, spellCrit = 1.3, haste = 1.6, spellHaste = 1.6, mp5 = 0.6,
+        },
+        demonology = {
+            int = 1.6, spi = 0.8, sta = 0.8, sp = 1.9, hit = 2.5, spellHit = 2.5,
+            crit = 1.6, spellCrit = 1.6, haste = 1.5, spellHaste = 1.5, mp5 = 0.6,
+        },
+        destruction = {
+            int = 1.5, spi = 0.6, sta = 0.5, sp = 1.9, hit = 2.6, spellHit = 2.6,
+            crit = 2.0, spellCrit = 2.0, haste = 1.6, spellHaste = 1.6, mp5 = 0.6,
+        },
+    },
+    DRUID = {
+        balance = {
+            int = 1.6, spi = 0.9, sta = 0.4, sp = 1.9, hit = 2.5, spellHit = 2.5,
+            crit = 1.8, spellCrit = 1.8, haste = 1.6, spellHaste = 1.6, mp5 = 1.1,
+        },
+        feral = {
+            str = 2.0, agi = 2.3, sta = 1.4, int = 0.4, spi = 0.2, ap = 1.0, fap = 1.1,
+            hit = 2.6, crit = 2.1, haste = 1.6, exp = 2.0, arp = 1.0, def = 1.0,
+            dodge = 1.0, armor = 0.05,
+        },
+        restoration = {
+            int = 1.8, spi = 2.0, sta = 0.4, heal = 1.7, sp = 1.4, mp5 = 2.5,
+            crit = 1.1, spellCrit = 1.1, haste = 1.3, spellHaste = 1.3,
+        },
+    },
+}
+
+-- Welche Klassen/Specs profitieren von Waffen-DPS (mainhand / offhand / ranged)?
+local MELEE_DPS_SPECS = {
+    WARRIOR  = { protection = true, arms = true, fury = true },
+    ROGUE    = { assassination = true, combat = true, subtlety = true },
+    PALADIN  = { retribution = true, protection = true },
+    SHAMAN   = { enhancement = true },
+}
+
+local TALENT_TABS = {
+    WARRIOR = { "arms", "fury", "protection" },
+    PALADIN = { "holy", "protection", "retribution" },
+    HUNTER  = { "beastmastery", "marksmanship", "survival" },
+    ROGUE   = { "assassination", "combat", "subtlety" },
+    PRIEST  = { "discipline", "holy", "shadow" },
+    SHAMAN  = { "elemental", "enhancement", "restoration" },
+    MAGE    = { "arcane", "fire", "frost" },
+    WARLOCK = { "affliction", "demonology", "destruction" },
+    DRUID   = { "balance", "feral", "restoration" },
+}
+
+-- GetItemStats()-Rückgabeschlüssel -> kanonische Kurzschlüssel
+local STAT_KEY_MAP = {
+    ITEM_MOD_STRENGTH_SHORT                = "str",
+    ITEM_MOD_AGILITY_SHORT                 = "agi",
+    ITEM_MOD_STAMINA_SHORT                 = "sta",
+    ITEM_MOD_INTELLECT_SHORT               = "int",
+    ITEM_MOD_SPIRIT_SHORT                  = "spi",
+    ITEM_MOD_ATTACK_POWER_SHORT            = "ap",
+    ITEM_MOD_RANGED_ATTACK_POWER_SHORT     = "rap",
+    ITEM_MOD_FERAL_ATTACK_POWER_SHORT      = "fap",
+    ITEM_MOD_SPELL_POWER_SHORT             = "sp",
+    ITEM_MOD_SPELL_DAMAGE_DONE_SHORT       = "sp",
+    ITEM_MOD_SPELL_HEALING_DONE_SHORT      = "heal",
+    ITEM_MOD_HIT_RATING_SHORT              = "hit",
+    ITEM_MOD_HIT_MELEE_RATING_SHORT        = "hit",
+    ITEM_MOD_HIT_RANGED_RATING_SHORT       = "hit",
+    ITEM_MOD_HIT_SPELL_RATING_SHORT        = "spellHit",
+    ITEM_MOD_CRIT_RATING_SHORT             = "crit",
+    ITEM_MOD_CRIT_MELEE_RATING_SHORT       = "crit",
+    ITEM_MOD_CRIT_RANGED_RATING_SHORT      = "crit",
+    ITEM_MOD_CRIT_SPELL_RATING_SHORT       = "spellCrit",
+    ITEM_MOD_HASTE_RATING_SHORT            = "haste",
+    ITEM_MOD_HASTE_MELEE_RATING_SHORT      = "haste",
+    ITEM_MOD_HASTE_RANGED_RATING_SHORT     = "haste",
+    ITEM_MOD_HASTE_SPELL_RATING_SHORT      = "spellHaste",
+    ITEM_MOD_EXPERTISE_RATING_SHORT        = "exp",
+    ITEM_MOD_ARMOR_PENETRATION_RATING_SHORT= "arp",
+    ITEM_MOD_DEFENSE_SKILL_RATING_SHORT    = "def",
+    ITEM_MOD_DODGE_RATING_SHORT            = "dodge",
+    ITEM_MOD_PARRY_RATING_SHORT            = "parry",
+    ITEM_MOD_BLOCK_RATING_SHORT            = "block",
+    ITEM_MOD_BLOCK_VALUE_SHORT             = "bv",
+    ITEM_MOD_POWER_REGEN0_SHORT            = "mp5",
+    ITEM_MOD_MANA_REGENERATION_SHORT       = "mp5",
+    ITEM_MOD_ARMOR_SHORT                   = "armor",
+    RESISTANCE0_NAME                       = "armor",
+    ITEM_MOD_DAMAGE_PER_SECOND_SHORT       = "dps",
+}
+
+local callbacks = {}
+
+-- ---------------------------------------------------------------------------
+-- Hilfsfunktionen
+
+local function Clamp(v, lo, hi)
+    if v < lo then
+        return lo
+    elseif v > hi then
+        return hi
+    end
+    return v
+end
+
+local function GetSlotWeight(classToken, slotKey)
+    if classToken == "HUNTER" then
+        if slotKey == "ranged" then
+            return 1.50
+        elseif slotKey == "mainhand" then
+            return 0.85
+        elseif slotKey == "offhand" then
+            return 0.45
+        end
+    end
+    local def = SLOT_DEF_BY_KEY[slotKey]
+    return def and def.weight or 0.5
+end
+
+local function DpsFactorForSlot(classToken, specKey, slotKey)
+    if classToken == "HUNTER" then
+        return slotKey == "ranged" and 1.0 or 0.0
+    end
+    local cMap = MELEE_DPS_SPECS[classToken]
+    if not (cMap and cMap[specKey]) then
+        return 0.0
+    end
+    if slotKey == "mainhand" then
+        return 1.0
+    elseif slotKey == "offhand" then
+        return 0.5
+    end
+    return 0.0
+end
+
+local function GetGearChoices(classToken, specKey, phaseKey, slotKey)
+    local g = type(ns.BiSGear) == "table" and ns.BiSGear[classToken] or nil
+    local s = type(g) == "table" and g[specKey] or nil
+    local p = type(s) == "table" and s[phaseKey] or nil
+    local list = type(p) == "table" and p[slotKey] or nil
+    if type(list) == "table" and #list > 0 then
+        return list
+    end
+    return nil
+end
+
+local function ItemMeta(id)
+    if not id or type(ns.BiSGearItems) ~= "table" then
+        return nil
+    end
+    return ns.BiSGearItems[id]
+end
+
+local function ReadLiveStats(linkOrId)
+    if not linkOrId or type(GetItemStats) ~= "function" then
+        return nil
+    end
+    local raw = {}
+    local ok, res = pcall(GetItemStats, linkOrId, raw)
+    if not ok then
+        return nil
+    end
+    local tbl = type(res) == "table" and res or raw
+    if not next(tbl) then
+        return nil
+    end
+    local out = {}
+    local hasAny = false
+    for k, v in pairs(tbl) do
+        local canonical = STAT_KEY_MAP[k]
+        local num = tonumber(v)
+        if canonical and num and num > 0 then
+            out[canonical] = (out[canonical] or 0) + num
+            hasAny = true
+        end
+    end
+    return hasAny and out or nil
+end
+
+local function GetItemStatsMerged(id, link, preferLive)
+    local meta = ItemMeta(id)
+    local metaStats = (meta and type(meta.stats) == "table" and next(meta.stats)) and meta.stats or nil
+    if preferLive then
+        local live = ReadLiveStats(link or (id and ("item:" .. tostring(id))))
+        if live then
+            return live
+        end
+        return metaStats
+    end
+    if metaStats then
+        return metaStats
+    end
+    return ReadLiveStats(link or (id and ("item:" .. tostring(id))))
+end
+
+local function GetItemIlvlAndQual(id, link)
+    local meta = ItemMeta(id)
+    local ilvl = meta and tonumber(meta.ilvl) or 0
+    local qual = meta and tonumber(meta.qual) or 0
+    local invLoc = nil
+    local name = meta and meta.nameDE or nil
+    if (ilvl <= 0 or qual <= 0 or not invLoc or not name) and type(GetItemInfo) == "function" and (link or id) then
+        local ok, gName, _, gQual, gIlvl, _, _, _, _, gInvLoc = pcall(GetItemInfo, link or id)
+        if ok then
+            name = name or gName
+            if qual <= 0 and tonumber(gQual) then
+                qual = tonumber(gQual)
+            end
+            if ilvl <= 0 and tonumber(gIlvl) then
+                ilvl = tonumber(gIlvl)
+            end
+            invLoc = gInvLoc
+        end
+    end
+    local twoHand = (invLoc == "INVTYPE_2HWEAPON") or (meta and meta.twoHand and true or false)
+    return ilvl, qual, twoHand, name
+end
+
+local function HasAnyStat(stats)
+    return type(stats) == "table" and next(stats) ~= nil
+end
+
+local function ScoreStats(stats, weights, classToken, specKey, slotKey)
+    if type(stats) ~= "table" or type(weights) ~= "table" then
+        return 0
+    end
+    local dpsFactor = DpsFactorForSlot(classToken, specKey, slotKey)
+    local total = 0
+    for k, v in pairs(stats) do
+        local num = tonumber(v) or 0
+        if num > 0 then
+            local w = weights[k]
+            if w and w > 0 then
+                if k == "dps" then
+                    if dpsFactor > 0 then
+                        total = total + num * w * dpsFactor
+                    end
+                else
+                    total = total + num * w
+                end
+            end
+        end
+    end
+    return total
+end
+
+local function AddStats(a, b)
+    if not a and not b then
+        return nil
+    end
+    local out = {}
+    if a then
+        for k, v in pairs(a) do
+            out[k] = (out[k] or 0) + (tonumber(v) or 0)
+        end
+    end
+    if b then
+        for k, v in pairs(b) do
+            out[k] = (out[k] or 0) + (tonumber(v) or 0)
+        end
+    end
+    return next(out) and out or nil
+end
+
+local function FindInList(list, itemId)
+    if not list or not itemId then
+        return nil
+    end
+    for idx, entry in ipairs(list) do
+        if entry.id == itemId then
+            return idx
+        end
+    end
+    return nil
+end
+
+local function FallbackRatio(eqIlvl, eqQual, refIlvl, refQual)
+    local eIlvl = eqIlvl > 0 and eqIlvl or 45
+    local rIlvl = refIlvl > 0 and refIlvl or 60
+    local qBonusEq = (eqQual >= 4 and 4) or (eqQual == 3 and 2) or (eqQual == 2 and 0) or -4
+    local qBonusRef = (refQual >= 4 and 4) or (refQual == 3 and 2) or (refQual == 2 and 0) or -4
+    local raw = (eIlvl + qBonusEq) / math.max(20, rIlvl + qBonusRef)
+    return Clamp(raw * 0.85, 0.15, 0.88)
+end
+
+local function ReadPlayerEquipment()
+    local eq = {}
+    if type(GetInventorySlotInfo) ~= "function" then
+        return eq
+    end
+    for _, def in ipairs(S.SLOT_DEFS) do
+        local okSlot, slotId = pcall(GetInventorySlotInfo, def.token)
+        if okSlot and slotId then
+            local id, link
+            if type(GetInventoryItemID) == "function" then
+                local okId, resId = pcall(GetInventoryItemID, "player", slotId)
+                if okId then
+                    id = resId
+                end
+            end
+            if type(GetInventoryItemLink) == "function" then
+                local okLink, resLink = pcall(GetInventoryItemLink, "player", slotId)
+                if okLink then
+                    link = resLink
+                end
+            end
+            if not id and type(link) == "string" then
+                id = tonumber(link:match("item:(%d+)"))
+            end
+            if id then
+                local ilvl, qual, twoHand, name = GetItemIlvlAndQual(id, link)
+                eq[def.key] = {
+                    id = id,
+                    link = link,
+                    ilvl = ilvl,
+                    qual = qual,
+                    twoHand = twoHand,
+                    name = name,
+                }
+            end
+        end
+    end
+    return eq
+end
+
+local function NormalizeEquipmentOverride(raw)
+    local eq = {}
+    for _, def in ipairs(S.SLOT_DEFS) do
+        local entry = raw[def.key]
+        if type(entry) == "table" and entry.id then
+            local ilvl, qual, twoHand, name = GetItemIlvlAndQual(entry.id, entry.link)
+            eq[def.key] = {
+                id = entry.id,
+                link = entry.link,
+                ilvl = tonumber(entry.ilvl) or ilvl,
+                qual = tonumber(entry.qual) or qual,
+                twoHand = (entry.twoHand ~= nil) and (entry.twoHand and true or false) or twoHand,
+                name = entry.name or name,
+            }
+        end
+    end
+    return eq
+end
+
+local function ParseEnchantId(link)
+    if type(link) ~= "string" then
+        return 0
+    end
+    return tonumber(link:match("item:%d+:(%d+)")) or 0
+end
+
+local function EvaluateSingleSlot(eqItem, bisChoices, higherChoices, classToken, specKey, slotKey, weights)
+    if not eqItem or not eqItem.id then
+        return 0.0, "empty", 0, 0
+    end
+    local eqId = eqItem.id
+    local bisIdx = FindInList(bisChoices, eqId)
+    local refItem = bisChoices and bisChoices[1] or nil
+    local refId = refItem and refItem.id or nil
+    local refIlvl, refQual = 0, 0
+    local refStats, refVal = nil, 0
+    if refId then
+        refIlvl, refQual = GetItemIlvlAndQual(refId, nil)
+        refStats = GetItemStatsMerged(refId, nil, true)
+        refVal = ScoreStats(refStats, weights, classToken, specKey, slotKey)
+    end
+
+    local eqStats = GetItemStatsMerged(eqId, eqItem.link, true)
+    local eqVal = ScoreStats(eqStats, weights, classToken, specKey, slotKey)
+
+    if bisIdx == 1 then
+        return 1.0, "bis1", eqVal, refVal
+    end
+    if higherChoices and FindInList(higherChoices, eqId) then
+        return 1.0, "bisHigher", eqVal, refVal
+    end
+    if bisIdx and bisIdx >= 2 then
+        local floorVal = (bisIdx == 2) and 0.94 or 0.91
+        local ratio = floorVal
+        if refVal >= 12 and eqVal > 0 then
+            local sr = eqVal / refVal
+            if sr > ratio then
+                ratio = math.min(0.98, sr)
+            end
+        end
+        return ratio, "bisAlt", eqVal, refVal
+    end
+
+    if refVal >= 12 and (eqVal > 0 or HasAnyStat(eqStats)) then
+        local sr = eqVal / refVal
+        local cap = 0.95
+        if eqVal > refVal and (eqItem.ilvl or 0) > refIlvl then
+            cap = 0.98
+        end
+        return Clamp(sr, 0.0, cap), "stat", eqVal, refVal
+    end
+
+    local fb = FallbackRatio(eqItem.ilvl or 0, eqItem.qual or 0, refIlvl, refQual)
+    return fb, "fallback", eqVal, refVal
+end
+
+local function EvaluatePair(eq, key1, key2, classToken, specKey, phaseKey, weights)
+    local choices1 = GetGearChoices(classToken, specKey, phaseKey, key1)
+    local choices2 = GetGearChoices(classToken, specKey, phaseKey, key2)
+    if not choices1 and not choices2 then
+        return nil, nil
+    end
+    local higher1 = (phaseKey == "preraid") and GetGearChoices(classToken, specKey, "p1", key1) or nil
+    local higher2 = (phaseKey == "preraid") and GetGearChoices(classToken, specKey, "p1", key2) or nil
+    local w1 = GetSlotWeight(classToken, key1)
+    local w2 = GetSlotWeight(classToken, key2)
+
+    local e1, e2 = eq[key1], eq[key2]
+
+    -- Variante A: (1->1, 2->2)
+    local r1a, m1a, ev1a, rv1a = 0, "empty", 0, 0
+    local r2a, m2a, ev2a, rv2a = 0, "empty", 0, 0
+    local sumA = 0
+    if choices1 then
+        r1a, m1a, ev1a, rv1a = EvaluateSingleSlot(e1, choices1, higher1, classToken, specKey, key1, weights)
+        sumA = sumA + r1a * w1
+    end
+    if choices2 then
+        r2a, m2a, ev2a, rv2a = EvaluateSingleSlot(e2, choices2, higher2, classToken, specKey, key2, weights)
+        sumA = sumA + r2a * w2
+    end
+
+    -- Variante B: (1->2, 2->1)
+    local r1b, m1b, ev1b, rv1b = 0, "empty", 0, 0
+    local r2b, m2b, ev2b, rv2b = 0, "empty", 0, 0
+    local sumB = 0
+    if choices1 then
+        r1b, m1b, ev1b, rv1b = EvaluateSingleSlot(e2, choices1, higher1, classToken, specKey, key1, weights)
+        sumB = sumB + r1b * w1
+    end
+    if choices2 then
+        r2b, m2b, ev2b, rv2b = EvaluateSingleSlot(e1, choices2, higher2, classToken, specKey, key2, weights)
+        sumB = sumB + r2b * w2
+    end
+
+    if sumB > sumA + 0.0001 then
+        -- Zuordnung gedreht: getragener Slot key1 wurde gegen BiS key2 gewertet, key2 gegen BiS key1
+        local res1 = choices2 and {
+            ratio = r2b, match = m2b, weight = w2, eqVal = ev2b, refVal = rv2b,
+            bisId = choices2[1] and choices2[1].id, eqItem = e1,
+        } or nil
+        local res2 = choices1 and {
+            ratio = r1b, match = m1b, weight = w1, eqVal = ev1b, refVal = rv1b,
+            bisId = choices1[1] and choices1[1].id, eqItem = e2,
+        } or nil
+        return res1, res2
+    end
+
+    local res1 = choices1 and {
+        ratio = r1a, match = m1a, weight = w1, eqVal = ev1a, refVal = rv1a,
+        bisId = choices1[1] and choices1[1].id, eqItem = e1,
+    } or nil
+    local res2 = choices2 and {
+        ratio = r2a, match = m2a, weight = w2, eqVal = ev2a, refVal = rv2a,
+        bisId = choices2[1] and choices2[1].id, eqItem = e2,
+    } or nil
+    return res1, res2
+end
+
+local function EvaluateWeapons(eq, classToken, specKey, phaseKey, weights)
+    local mhChoices = GetGearChoices(classToken, specKey, phaseKey, "mainhand")
+    local ohChoices = GetGearChoices(classToken, specKey, phaseKey, "offhand")
+    if not mhChoices and not ohChoices then
+        return nil, nil, false
+    end
+    local mhHigher = (phaseKey == "preraid") and GetGearChoices(classToken, specKey, "p1", "mainhand") or nil
+    local ohHigher = (phaseKey == "preraid") and GetGearChoices(classToken, specKey, "p1", "offhand") or nil
+
+    local wMain = GetSlotWeight(classToken, "mainhand")
+    local wOff = GetSlotWeight(classToken, "offhand")
+    local eqMH = eq.mainhand
+    local eqOH = eq.offhand
+    local playerIs2H = eqMH and eqMH.twoHand and true or false
+
+    -- Fall 1: Spieler trägt 2H-Waffe
+    if playerIs2H then
+        local combinedW = wMain + (ohChoices and wOff or 0)
+        if not mhChoices then
+            return nil, { handledBy2H = true }, true
+        end
+        local bisMHId = mhChoices[1] and mhChoices[1].id or nil
+        local _, _, bisMHIs2H = GetItemIlvlAndQual(bisMHId, nil)
+        if bisMHIs2H or not ohChoices then
+            local r, m, ev, rv = EvaluateSingleSlot(eqMH, mhChoices, mhHigher, classToken, specKey, "mainhand", weights)
+            return {
+                ratio = r, match = m, weight = combinedW, eqVal = ev, refVal = rv,
+                bisId = bisMHId, eqItem = eqMH,
+            }, { handledBy2H = true }, true
+        end
+        -- BiS ist 1H+OH, Spieler trägt 2H: exakter Match oder kombinierter Stat-Vergleich
+        local bisIdx = FindInList(mhChoices, eqMH.id)
+        local eqStats = GetItemStatsMerged(eqMH.id, eqMH.link, true)
+        local eqVal = ScoreStats(eqStats, weights, classToken, specKey, "mainhand")
+        local refMHStats = GetItemStatsMerged(bisMHId, nil, true)
+        local bisOHId = ohChoices[1] and ohChoices[1].id or nil
+        local refOHStats = GetItemStatsMerged(bisOHId, nil, true)
+        local refVal = ScoreStats(refMHStats, weights, classToken, specKey, "mainhand")
+            + ScoreStats(refOHStats, weights, classToken, specKey, "offhand")
+        local refIlvl, refQual = GetItemIlvlAndQual(bisMHId, nil)
+
+        local ratio, match
+        if bisIdx == 1 then
+            ratio, match = 1.0, "bis1"
+        elseif mhHigher and FindInList(mhHigher, eqMH.id) then
+            ratio, match = 1.0, "bisHigher"
+        elseif bisIdx and bisIdx >= 2 then
+            ratio = (bisIdx == 2) and 0.94 or 0.91
+            match = "bisAlt"
+        elseif refVal >= 12 and (eqVal > 0 or HasAnyStat(eqStats)) then
+            local cap = (eqVal > refVal and (eqMH.ilvl or 0) > refIlvl) and 0.98 or 0.95
+            ratio, match = Clamp(eqVal / refVal, 0.0, cap), "stat"
+        else
+            ratio, match = FallbackRatio(eqMH.ilvl or 0, eqMH.qual or 0, refIlvl, refQual), "fallback"
+        end
+        return {
+            ratio = ratio, match = match, weight = combinedW, eqVal = eqVal, refVal = refVal,
+            bisId = bisMHId, eqItem = eqMH,
+        }, { handledBy2H = true }, true
+    end
+
+    -- Fall 2: Spieler trägt 1H (+ optional OH), aber BiS hat keinen Offhand-Eintrag (reine 2H-BiS)
+    if mhChoices and not ohChoices then
+        local bisMHId = mhChoices[1] and mhChoices[1].id or nil
+        local _, _, bisMHIs2H = GetItemIlvlAndQual(bisMHId, nil)
+        if bisMHIs2H and eqMH and eqOH then
+            local eqStatsMH = GetItemStatsMerged(eqMH.id, eqMH.link, true)
+            local eqStatsOH = GetItemStatsMerged(eqOH.id, eqOH.link, true)
+            local eqVal = ScoreStats(eqStatsMH, weights, classToken, specKey, "mainhand")
+                + ScoreStats(eqStatsOH, weights, classToken, specKey, "offhand")
+            local refStats = GetItemStatsMerged(bisMHId, nil, true)
+            local refVal = ScoreStats(refStats, weights, classToken, specKey, "mainhand")
+            local refIlvl, refQual = GetItemIlvlAndQual(bisMHId, nil)
+            local ratio, match
+            if refVal >= 12 and (eqVal > 0 or HasAnyStat(AddStats(eqStatsMH, eqStatsOH))) then
+                local cap = (eqVal > refVal and math.max(eqMH.ilvl or 0, eqOH.ilvl or 0) > refIlvl) and 0.98 or 0.95
+                ratio, match = Clamp(eqVal / refVal, 0.0, cap), "stat"
+            else
+                ratio, match = FallbackRatio(math.max(eqMH.ilvl or 0, eqOH.ilvl or 0), math.max(eqMH.qual or 0, eqOH.qual or 0), refIlvl, refQual), "fallback"
+            end
+            return {
+                ratio = ratio, match = match, weight = wMain, eqVal = eqVal, refVal = refVal,
+                bisId = bisMHId, eqItem = eqMH,
+            }, { handledBy2H = true }, false
+        end
+    end
+
+    -- Normalfall: MH und OH getrennt bewerten
+    local resMH, resOH = nil, nil
+    if mhChoices then
+        local r, m, ev, rv = EvaluateSingleSlot(eqMH, mhChoices, mhHigher, classToken, specKey, "mainhand", weights)
+        resMH = {
+            ratio = r, match = m, weight = wMain, eqVal = ev, refVal = rv,
+            bisId = mhChoices[1] and mhChoices[1].id, eqItem = eqMH,
+        }
+    end
+    if ohChoices then
+        local r, m, ev, rv = EvaluateSingleSlot(eqOH, ohChoices, ohHigher, classToken, specKey, "offhand", weights)
+        resOH = {
+            ratio = r, match = m, weight = wOff, eqVal = ev, refVal = rv,
+            bisId = ohChoices[1] and ohChoices[1].id, eqItem = eqOH,
+        }
+    end
+    return resMH, resOH, false
+end
+
+local function EvaluateEnchants(eq, classToken, specKey, playerIs2H)
+    local enchClass = type(ns.BiSEnchants) == "table" and ns.BiSEnchants[classToken] or nil
+    local enchSpec = type(enchClass) == "table" and enchClass[specKey] or nil
+    local enchanted, total = 0, 0
+    local missing = {}
+    local byGearKey = {}
+    if type(enchSpec) ~= "table" then
+        return enchanted, total, missing, byGearKey
+    end
+    for _, ek in ipairs(ENCHANT_ORDER) do
+        local list = enchSpec[ek]
+        if type(list) == "table" and #list > 0 then
+            if not (ek == "shield" and playerIs2H) then
+                local info = ENCHANT_SLOT_INFO[ek]
+                local eqItem = info and eq[info.gearKey] or nil
+                total = total + 1
+                if eqItem and eqItem.link and ParseEnchantId(eqItem.link) > 0 then
+                    enchanted = enchanted + 1
+                    byGearKey[info.gearKey] = true
+                else
+                    missing[#missing + 1] = info and info.label or ek
+                    byGearKey[info.gearKey] = false
+                end
+            end
+        end
+    end
+    return enchanted, total, missing, byGearKey
+end
+
+-- ---------------------------------------------------------------------------
+-- Öffentliche API
+
+function S:Compute(classToken, specKey, phaseKey, equipmentOverride)
+    if not classToken or not specKey then
+        return nil
+    end
+    phaseKey = (phaseKey == "p1") and "p1" or "preraid"
+    local gClass = type(ns.BiSGear) == "table" and ns.BiSGear[classToken] or nil
+    local gSpec = type(gClass) == "table" and gClass[specKey] or nil
+    local gPhase = type(gSpec) == "table" and gSpec[phaseKey] or nil
+    if type(gPhase) ~= "table" then
+        return nil
+    end
+    local wClass = S.SPEC_WEIGHTS[classToken]
+    local weights = wClass and wClass[specKey] or nil
+    if type(weights) ~= "table" then
+        return nil
+    end
+
+    local eq = equipmentOverride and NormalizeEquipmentOverride(equipmentOverride) or ReadPlayerEquipment()
+    local slots = {}
+    local handled = {}
+
+    -- Paare: Ringe & Schmuck
+    local f1, f2 = EvaluatePair(eq, "finger1", "finger2", classToken, specKey, phaseKey, weights)
+    slots.finger1, slots.finger2 = f1, f2
+    handled.finger1, handled.finger2 = true, true
+
+    local t1, t2 = EvaluatePair(eq, "trinket1", "trinket2", classToken, specKey, phaseKey, weights)
+    slots.trinket1, slots.trinket2 = t1, t2
+    handled.trinket1, handled.trinket2 = true, true
+
+    -- Waffen
+    local mh, oh, playerIs2H = EvaluateWeapons(eq, classToken, specKey, phaseKey, weights)
+    slots.mainhand, slots.offhand = mh, oh
+    handled.mainhand, handled.offhand = true, true
+
+    -- Übrige Slots
+    for _, def in ipairs(S.SLOT_DEFS) do
+        if not handled[def.key] then
+            local choices = GetGearChoices(classToken, specKey, phaseKey, def.key)
+            if choices then
+                local higher = (phaseKey == "preraid") and GetGearChoices(classToken, specKey, "p1", def.key) or nil
+                local r, m, ev, rv = EvaluateSingleSlot(eq[def.key], choices, higher, classToken, specKey, def.key, weights)
+                slots[def.key] = {
+                    ratio = r, match = m, weight = GetSlotWeight(classToken, def.key),
+                    eqVal = ev, refVal = rv, bisId = choices[1] and choices[1].id, eqItem = eq[def.key],
+                }
+            end
+        end
+    end
+
+    -- Gesamt-Score & Zähler
+    local weightedSum, totalWeight = 0, 0
+    local bisExact, bisAlt, bisTotal = 0, 0, 0
+    for _, def in ipairs(S.SLOT_DEFS) do
+        local sr = slots[def.key]
+        if sr and not sr.handledBy2H and sr.weight and sr.weight > 0 then
+            totalWeight = totalWeight + sr.weight
+            weightedSum = weightedSum + (sr.ratio or 0) * sr.weight
+            bisTotal = bisTotal + 1
+            if sr.match == "bis1" or sr.match == "bisHigher" then
+                bisExact = bisExact + 1
+            elseif sr.match == "bisAlt" then
+                bisAlt = bisAlt + 1
+            end
+        end
+    end
+
+    local score = 0
+    if totalWeight > 0 then
+        score = Clamp(math.floor((weightedSum / totalWeight) * S.SCALE_MAX + 0.5), 0, S.SCALE_MAX)
+    end
+
+    -- Verzauberungen (getrennt ausgewiesen)
+    local enchanted, enchantTotal, missingEnchants, enchantsBySlot = EvaluateEnchants(eq, classToken, specKey, playerIs2H)
+
+    -- Top-3 Upgrades
+    local upgrades = {}
+    if totalWeight > 0 then
+        for _, def in ipairs(S.SLOT_DEFS) do
+            local sr = slots[def.key]
+            if sr and not sr.handledBy2H and sr.weight and sr.weight > 0 then
+                local slotScore = Clamp(math.floor((sr.ratio or 0) * S.SCALE_MAX + 0.5), 0, S.SCALE_MAX)
+                local gain = math.floor(((1.0 - (sr.ratio or 0)) * sr.weight / totalWeight) * S.SCALE_MAX + 0.5)
+                sr.slotScore = slotScore
+                sr.gain = gain
+                sr.enchanted = enchantsBySlot[def.key]
+                if (sr.ratio or 0) < 1.0 and gain > 0 then
+                    local bisMeta = ItemMeta(sr.bisId)
+                    upgrades[#upgrades + 1] = {
+                        slotKey = def.key,
+                        label = def.label,
+                        gain = gain,
+                        slotScore = slotScore,
+                        bisId = sr.bisId,
+                        bisName = bisMeta and bisMeta.nameDE or (sr.bisId and ("ID " .. tostring(sr.bisId)) or "?"),
+                        eqId = sr.eqItem and sr.eqItem.id or nil,
+                        match = sr.match,
+                    }
+                end
+            end
+        end
+    end
+    table.sort(upgrades, function(a, b)
+        if a.gain ~= b.gain then
+            return a.gain > b.gain
+        end
+        return a.slotKey < b.slotKey
+    end)
+    local topUpgrades = {}
+    for i = 1, math.min(3, #upgrades) do
+        topUpgrades[i] = upgrades[i]
+    end
+
+    return {
+        version = S.VERSION,
+        class = classToken,
+        spec = specKey,
+        phase = phaseKey,
+        score = score,
+        percent = score / 100,
+        slots = slots,
+        bisExact = bisExact,
+        bisAlt = bisAlt,
+        bisTotal = bisTotal,
+        enchanted = enchanted,
+        enchantTotal = enchantTotal,
+        missingEnchants = missingEnchants,
+        enchantsBySlot = enchantsBySlot,
+        upgrades = topUpgrades,
+        playerIs2H = playerIs2H,
+    }
+end
+
+-- ---------------------------------------------------------------------------
+-- Talent-Erkennung (eigenständig, damit BiS_Score auch ohne BiS.lua funktioniert)
+
+local ROLE_SPEC_FALLBACK = {
+    DRUID   = { T = "feral", H = "restoration" },
+    WARRIOR = { T = "protection" },
+    PALADIN = { T = "protection", H = "holy", D = "retribution" },
+    PRIEST  = { H = "holy", D = "shadow" },
+    SHAMAN  = { H = "restoration" },
+}
+
+local function ActiveTalentGroup()
+    if C_SpecializationInfo and type(C_SpecializationInfo.GetActiveSpecGroup) == "function" then
+        local ok, g = pcall(C_SpecializationInfo.GetActiveSpecGroup, false, false)
+        if ok and tonumber(g) then
+            return tonumber(g)
+        end
+    end
+    if type(GetActiveTalentGroup) == "function" then
+        local ok, g = pcall(GetActiveTalentGroup, false, false)
+        if ok and tonumber(g) then
+            return tonumber(g)
+        end
+    end
+    return nil
+end
+
+local function TabPoints(tab)
+    local group = ActiveTalentGroup()
+
+    -- 1. Direkt über GetTalentTabInfo (unterstützt Classic- und moderne Rückgabe-Signaturen)
+    if type(GetTalentTabInfo) == "function" then
+        local ok, a, _, c, _, e = pcall(GetTalentTabInfo, tab, false, false, group)
+        if not ok or a == nil then
+            ok, a, _, c, _, e = pcall(GetTalentTabInfo, tab)
+        end
+        if ok then
+            local spent
+            if type(a) == "number" then
+                spent = tonumber(e)
+            else
+                spent = tonumber(c)
+            end
+            if spent and spent > 0 then
+                return spent
+            end
+        end
+    end
+
+    -- 2. Fallback: einzelne Talentpunkte summieren
+    if type(GetNumTalents) ~= "function" or type(GetTalentInfo) ~= "function" then
+        return 0
+    end
+    local okCount, count = pcall(GetNumTalents, tab)
+    count = okCount and tonumber(count) or 0
+    local total = 0
+    for index = 1, count do
+        local ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index, false, false, group)
+        if not ok or rank == nil then
+            ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index)
+        end
+        if ok then
+            total = total + (tonumber(rank) or 0)
+        end
+    end
+    return total
+end
+
+function S:DetectPlayerSpec()
+    local _, classToken = UnitClass("player")
+    local tabs = TALENT_TABS[classToken]
+    if not tabs then
+        return nil
+    end
+    local best, bestPoints, tie = nil, 0, false
+    for index, spec in ipairs(tabs) do
+        local pts = TabPoints(index)
+        if pts > bestPoints then
+            best, bestPoints, tie = spec, pts, false
+        elseif pts == bestPoints and pts > 0 then
+            tie = true
+        end
+    end
+    if tie then
+        return nil
+    end
+    return best
+end
+
+function S:GetPreferredPlayerSpec()
+    local detected = S:DetectPlayerSpec()
+    if detected then
+        return detected
+    end
+    local _, classToken = UnitClass("player")
+    local tabs = TALENT_TABS[classToken]
+    local roleMap = ROLE_SPEC_FALLBACK[classToken]
+    if roleMap and ns and type(ns.GetOwnRole) == "function" then
+        local role = ns:GetOwnRole()
+        if role and roleMap[role] then
+            return roleMap[role]
+        end
+    end
+    return tabs and tabs[1] or nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Formatierung & Farben
+
+function S:FormatScore(score)
+    local n = math.floor((tonumber(score) or 0) + 0.5)
+    local neg = n < 0
+    if neg then
+        n = -n
+    end
+    local str = tostring(n)
+    local out = str
+    if #str > 3 then
+        local rev = str:reverse():gsub("(%d%d%d)", "%1.")
+        out = rev:reverse():gsub("^%.", "")
+    end
+    return neg and ("-" .. out) or out
+end
+
+function S:ScoreColor(score)
+    local n = tonumber(score) or 0
+    if n >= 9000 then
+        return 0.35, 0.95, 0.55
+    elseif n >= 7000 then
+        return 0.45, 0.88, 0.40
+    elseif n >= 4500 then
+        return 0.95, 0.80, 0.30
+    end
+    return 0.92, 0.45, 0.35
+end
+
+-- ---------------------------------------------------------------------------
+-- Deutsche Skillungsnamen & Lese-API
+
+local SPEC_LABEL = {
+    protection = "Schutz", arms = "Waffen", fury = "Furor",
+    balance = "Gleichgewicht", feral = "Wilder Kampf", restoration = "Wiederherstellung",
+    holy = "Heilig", shadow = "Schatten", discipline = "Disziplin", retribution = "Vergeltung",
+    beastmastery = "Tierherrschaft", marksmanship = "Treffsicherheit", survival = "Überleben",
+    frost = "Frost", arcane = "Arkan", fire = "Feuer",
+    affliction = "Gebrechen", demonology = "Dämonologie", destruction = "Zerstörung",
+    elemental = "Elementar", enhancement = "Verstärkung",
+    assassination = "Meucheln", combat = "Kampf", subtlety = "Täuschung",
+}
+
+function S:GetSpecLabel(specKey)
+    if not specKey then
+        return ""
+    end
+    return SPEC_LABEL[specKey] or tostring(specKey)
+end
+
+function S:GetAllScores()
+    if type(AeternumDB) == "table" and type(AeternumDB.bisScore) == "table" then
+        return AeternumDB.bisScore
+    end
+    return {}
+end
+
+-- ---------------------------------------------------------------------------
+-- Snapshot-Speicher & Gilden-Abgleich (AETERNUM1 / Drahtformat: GS|...)
+
+local GS_FUTURE_TOLERANCE = 300
+local GS_BROADCAST_DELAY = 6
+local GS_COLLECT_WINDOW = 8
+local GS_MAX_REQ_SENDERS = 2
+local GS_MAX_REQ_RECORDS = 200
+local GS_HELLO_COOLDOWN = 120
+local GS_REQ_COOLDOWN = 60
+local GS_SINCE_MARGIN = 3600
+local GS_MAX_RESPONDERS = 40
+
+local broadcastPending = false
+local syncCollecting = false
+local syncResponders = {}
+local helloSeen, reqServed = {}, {}
+local syncStarted = false
+
+local function Now()
+    return type(time) == "function" and time() or 0
+end
+
+local function ParseNumber(text, minV, maxV)
+    local n = tonumber(text)
+    if not n or n ~= math.floor(n) or n < minV or n > maxV then
+        return nil
+    end
+    return n
+end
+
+local function GetStore()
+    if type(AeternumDB) ~= "table" then
+        return nil
+    end
+    if type(AeternumDB.bisScore) ~= "table" then
+        AeternumDB.bisScore = {}
+    end
+    return AeternumDB.bisScore
+end
+
+local function GetMeta()
+    if type(AeternumDB) ~= "table" then
+        return nil
+    end
+    if type(AeternumDB.bisScoreMeta) ~= "table" then
+        AeternumDB.bisScoreMeta = {}
+    end
+    return AeternumDB.bisScoreMeta
+end
+
+local function OwnKey()
+    if ns and type(ns.GetOwnName) == "function" then
+        local n = ns:GetOwnName()
+        if type(n) == "string" and n ~= "" then
+            return n
+        end
+    end
+    local name = UnitName("player")
+    if type(name) == "string" and name ~= "" then
+        return name
+    end
+    return nil
+end
+
+local function IsOwnGuildMember()
+    local key = OwnKey()
+    return key ~= nil and ns and type(ns.IsGuildMember) == "function" and ns:IsGuildMember(key) == true
+end
+
+local function NotifyListenersOnly()
+    for _, fn in ipairs(callbacks) do
+        pcall(fn)
+    end
+end
+
+local function SerializeGS(name, rec)
+    return string.format(
+        "GS|%s|%d|%d|%s|%s|%d|%d|%d|%d",
+        name,
+        math.floor(tonumber(rec.updatedAt) or 0),
+        math.floor(tonumber(rec.version) or S.VERSION),
+        tostring(rec.class or ""),
+        tostring(rec.spec or ""),
+        math.floor(tonumber(rec.preraid) or 0),
+        math.floor(tonumber(rec.p1) or 0),
+        math.floor(tonumber(rec.enchanted) or 0),
+        math.floor(tonumber(rec.enchantTotal) or 0)
+    )
+end
+
+local function SendOwnGSNow()
+    if not ns.Sync or type(ns.Sync.Enqueue) ~= "function" or not IsOwnGuildMember() then
+        return
+    end
+    local key = OwnKey()
+    local store = GetStore()
+    local rec = key and store and store[key] or nil
+    if rec then
+        ns.Sync:Enqueue(SerializeGS(key, rec), "GUILD")
+    end
+end
+
+local function ScheduleBroadcast()
+    if broadcastPending or not syncStarted or not ns.Sync or type(ns.Sync.After) ~= "function" then
+        return
+    end
+    if not IsOwnGuildMember() then
+        return
+    end
+    broadcastPending = true
+    ns.Sync:After(GS_BROADCAST_DELAY, function()
+        broadcastPending = false
+        SendOwnGSNow()
+    end)
+end
+
+function S:GetOwnSummary(specOverride)
+    local _, classToken = UnitClass("player")
+    local specKey = specOverride or S:GetPreferredPlayerSpec()
+    if not classToken or not specKey then
+        return nil
+    end
+    local pre = S:Compute(classToken, specKey, "preraid")
+    local p1 = S:Compute(classToken, specKey, "p1")
+    if not pre and not p1 then
+        return nil
+    end
+    return {
+        version = S.VERSION,
+        class = classToken,
+        spec = specKey,
+        preraid = pre and pre.score or 0,
+        p1 = p1 and p1.score or 0,
+        enchanted = (pre and pre.enchanted) or (p1 and p1.enchanted) or 0,
+        enchantTotal = (pre and pre.enchantTotal) or (p1 and p1.enchantTotal) or 0,
+        updatedAt = Now(),
+    }
+end
+
+local function SaveOwnSnapshot(skipBroadcast)
+    local store = GetStore()
+    if not store then
+        return false
+    end
+    local key = OwnKey()
+    if not key then
+        return false
+    end
+    local summary = S:GetOwnSummary()
+    if not summary then
+        return false
+    end
+    local prev = store[key]
+    local changed = (type(prev) ~= "table")
+        or prev.version ~= summary.version
+        or prev.class ~= summary.class
+        or prev.spec ~= summary.spec
+        or prev.preraid ~= summary.preraid
+        or prev.p1 ~= summary.p1
+        or prev.enchanted ~= summary.enchanted
+        or prev.enchantTotal ~= summary.enchantTotal
+    if not changed then
+        return false
+    end
+    if type(prev) == "table" and summary.updatedAt <= (tonumber(prev.updatedAt) or 0) then
+        summary.updatedAt = (tonumber(prev.updatedAt) or 0) + 1
+    end
+    store[key] = summary
+    if not skipBroadcast then
+        ScheduleBroadcast()
+    end
+    return true
+end
+
+local function PurgeNonMembers()
+    local store = GetStore()
+    local roster = ns and type(ns.GetRoster) == "function" and ns:GetRoster() or nil
+    if not store or not roster or not roster.loaded or #roster.names < 5 then
+        return
+    end
+    for name in pairs(store) do
+        if not roster.set[name] then
+            store[name] = nil
+        end
+    end
+end
+
+local function HandleGS(parts)
+    local name = parts[2]
+    if type(name) ~= "string" or name == "" or #name > 48 or not (ns and ns:IsGuildMember(name)) then
+        return
+    end
+    local own = OwnKey()
+    if own and name == own then
+        return
+    end
+    local now = Now()
+    local updatedAt = ParseNumber(parts[3], 1, now + GS_FUTURE_TOLERANCE)
+    local version = ParseNumber(parts[4], 1, 99)
+    local classToken = parts[5]
+    local specKey = parts[6]
+    local preraid = ParseNumber(parts[7], 0, S.SCALE_MAX)
+    local p1 = ParseNumber(parts[8], 0, S.SCALE_MAX)
+    local enchanted = ParseNumber(parts[9], 0, 30)
+    local enchantTotal = ParseNumber(parts[10], 0, 30)
+    if not updatedAt or not version or not preraid or not p1 or not enchanted or not enchantTotal then
+        return
+    end
+    if enchanted > enchantTotal then
+        return
+    end
+    local wClass = type(classToken) == "string" and S.SPEC_WEIGHTS[classToken] or nil
+    if not (wClass and type(specKey) == "string" and wClass[specKey]) then
+        return
+    end
+    local store = GetStore()
+    if not store then
+        return
+    end
+    local prev = store[name]
+    if type(prev) == "table" and updatedAt <= (tonumber(prev.updatedAt) or 0) then
+        return
+    end
+    store[name] = {
+        version = version,
+        class = classToken,
+        spec = specKey,
+        preraid = preraid,
+        p1 = p1,
+        enchanted = enchanted,
+        enchantTotal = enchantTotal,
+        updatedAt = updatedAt,
+    }
+    NotifyListenersOnly()
+    if ns and type(ns.NotifySyncUpdated) == "function" then
+        ns:NotifySyncUpdated()
+    end
+end
+
+local function RecordsSince(since, limit)
+    local store = GetStore()
+    local list = {}
+    if store then
+        for name, rec in pairs(store) do
+            if type(rec) == "table" and (tonumber(rec.updatedAt) or 0) > since then
+                list[#list + 1] = { name = name, rec = rec }
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        return (tonumber(a.rec.updatedAt) or 0) > (tonumber(b.rec.updatedAt) or 0)
+    end)
+    if limit then
+        while #list > limit do
+            list[#list] = nil
+        end
+    end
+    return list
+end
+
+local function HandleHello(parts, _, _, sender)
+    local since = ParseNumber(parts[2], 0, 4294967295)
+    if not since or not sender or not ns.Sync then
+        return
+    end
+    local now = Now()
+    if now - (helloSeen[sender] or -GS_HELLO_COOLDOWN) < GS_HELLO_COOLDOWN then
+        return
+    end
+    helloSeen[sender] = now
+    local count = #RecordsSince(since)
+    ns.Sync:After(math.random(1, 6), function()
+        ns.Sync:Enqueue("GSHAVE|" .. count, "WHISPER", sender)
+    end)
+end
+
+local function HandleHave(parts, _, _, sender)
+    if not syncCollecting or not sender or syncResponders[sender] ~= nil then
+        return
+    end
+    local count = ParseNumber(parts[2], 0, 1000000)
+    if not count then
+        return
+    end
+    local known = 0
+    for _ in pairs(syncResponders) do
+        known = known + 1
+    end
+    if known < GS_MAX_RESPONDERS then
+        syncResponders[sender] = count
+    end
+end
+
+local function HandleReq(parts, _, _, sender)
+    local since = ParseNumber(parts[2], 0, 4294967295)
+    if not since or not sender or not ns.Sync then
+        return
+    end
+    local now = Now()
+    if now - (reqServed[sender] or -GS_REQ_COOLDOWN) < GS_REQ_COOLDOWN then
+        return
+    end
+    reqServed[sender] = now
+    for _, entry in ipairs(RecordsSince(since, GS_MAX_REQ_RECORDS)) do
+        ns.Sync:Enqueue(SerializeGS(entry.name, entry.rec), "WHISPER", sender)
+    end
+end
+
+local function BeginCatchup()
+    if not ns.Sync or not IsOwnGuildMember() then
+        return
+    end
+    local meta = GetMeta()
+    local started = Now()
+    local since = math.max(0, (meta and tonumber(meta.lastSync) or 0) - GS_SINCE_MARGIN)
+    syncCollecting = true
+    syncResponders = {}
+    ns.Sync:Enqueue("GSHELLO|" .. since, "GUILD")
+    ns.Sync:After(GS_COLLECT_WINDOW, function()
+        syncCollecting = false
+        local list, answered = {}, false
+        for sender, count in pairs(syncResponders) do
+            answered = true
+            if count > 0 then
+                list[#list + 1] = { sender = sender, count = count }
+            end
+        end
+        table.sort(list, function(a, b)
+            if a.count ~= b.count then
+                return a.count > b.count
+            end
+            return a.sender < b.sender
+        end)
+        for i = 1, math.min(GS_MAX_REQ_SENDERS, #list) do
+            ns.Sync:Enqueue("GSREQ|" .. since, "WHISPER", list[i].sender)
+        end
+        if answered and meta then
+            meta.lastSync = started
+        end
+    end)
+end
+
+local function StartSync()
+    if not ns.Sync or syncStarted then
+        return
+    end
+    syncStarted = true
+    ns.Sync:RegisterHandler("GS", HandleGS)
+    ns.Sync:RegisterHandler("GSHELLO", HandleHello)
+    ns.Sync:RegisterHandler("GSHAVE", HandleHave)
+    ns.Sync:RegisterHandler("GSREQ", HandleReq)
+    if ns and type(ns.RegisterRosterListener) == "function" then
+        ns:RegisterRosterListener(PurgeNonMembers)
+    end
+    SaveOwnSnapshot(true)
+    ns.Sync:After(3, function()
+        S:RefreshOwn()
+    end)
+    ns.Sync:After(math.random(8, 16), SendOwnGSNow)
+    ns.Sync:After(math.random(18, 35), BeginCatchup)
+end
+
+function S:RefreshOwn()
+    if SaveOwnSnapshot(false) then
+        NotifyListenersOnly()
+    end
+end
+
+function S:RegisterOnChange(fn)
+    if type(fn) ~= "function" then
+        return
+    end
+    for _, existing in ipairs(callbacks) do
+        if existing == fn then
+            return
+        end
+    end
+    callbacks[#callbacks + 1] = fn
+end
+
+local function NotifyChanged()
+    SaveOwnSnapshot(false)
+    NotifyListenersOnly()
+end
+
+-- ---------------------------------------------------------------------------
+-- Events (gedrosselt mit 0,5 s Debounce)
+
+local pendingUpdate = false
+local eventFrame = CreateFrame("Frame")
+eventFrame:RegisterEvent("PLAYER_LOGIN")
+eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+eventFrame:RegisterEvent("CHARACTER_POINTS_CHANGED")
+eventFrame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_TALENT_UPDATE")
+pcall(eventFrame.RegisterEvent, eventFrame, "ACTIVE_TALENT_GROUP_CHANGED")
+
+local function TryStart(tries)
+    if syncStarted then
+        return
+    end
+    if ns.initialized then
+        StartSync()
+    elseif tries < 60 and C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(5, function()
+            TryStart(tries + 1)
+        end)
+    end
+end
+
+local function ScheduleNotify()
+    if pendingUpdate then
+        return
+    end
+    pendingUpdate = true
+    if C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(0.5, function()
+            pendingUpdate = false
+            NotifyChanged()
+        end)
+    else
+        local elapsedSum = 0
+        eventFrame:SetScript("OnUpdate", function(self, elapsed)
+            elapsedSum = elapsedSum + (elapsed or 0)
+            if elapsedSum >= 0.5 then
+                self:SetScript("OnUpdate", nil)
+                pendingUpdate = false
+                NotifyChanged()
+            end
+        end)
+    end
+end
+
+eventFrame:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_LOGIN" then
+        TryStart(0)
+        return
+    end
+    if event == "GET_ITEM_INFO_RECEIVED" then
+        if not pendingUpdate then
+            ScheduleNotify()
+        end
+        return
+    end
+    ScheduleNotify()
+end)

@@ -1262,13 +1262,17 @@ local SUB_DESCRIPTIONS = {
     guild = "Punkte für gemeinsame Aktivitäten: Bosse (Dungeons, Raids), Elites, Rares, Quests und Schlachtfelder, je Charakter.",
     raid = "Boss-Kills in Schlachtzügen mit mindestens 80 % Gildenmitgliedern, je Charakter.",
     chest = "Geplünderte Schatztruhen in der offenen Welt und in Dungeons, je Charakter.",
+    gearscore = "Aktueller BiS-Readiness-Score (0–10.000) je Charakter für Pre-Raid und Phase 1, live über das Addon abgeglichen.",
 }
 
 local SUBS = {
     { key = "guild", label = "Gildenscore", width = 120 },
     { key = "raid", label = "Raidscore", width = 110 },
     { key = "chest", label = "Schatzjäger", width = 120 },
+    { key = "gearscore", label = "GearScore", width = 110 },
 }
+
+local gearUI = { phase = "preraid", classFilter = nil, rowPool = {}, rowCount = 0 }
 
 local function StyleTabLike(btn, active)
     if active then
@@ -1513,6 +1517,405 @@ local function RefreshPanel(panel)
     panel.emptyText:SetShown(#rows == 0)
 end
 
+local function RefreshGearPanel()
+    if not gearUI.frame then
+        return
+    end
+    for _, btn in ipairs(gearUI.phaseButtons or {}) do
+        StyleTabLike(btn, btn.phaseKey == gearUI.phase)
+    end
+    if gearUI.classDropdown then
+        gearUI.classDropdown:SetValue(gearUI.classFilter)
+    end
+
+    local S = ns.BiSScore
+    if S and type(S.RefreshOwn) == "function" then
+        S:RefreshOwn()
+    end
+    local scores = (S and type(S.GetAllScores) == "function") and S:GetAllScores() or {}
+    local map = BuildCharMap()
+    local activePhase = gearUI.phase
+    local otherPhase = (activePhase == "p1") and "preraid" or "p1"
+    local rows = {}
+
+    for name, rec in pairs(scores) do
+        local item = map[name]
+        if item and type(rec) == "table" then
+            local pre = tonumber(rec.preraid) or 0
+            local p1 = tonumber(rec.p1) or 0
+            local cls = rec.class or item.class
+            if (pre > 0 or p1 > 0) and (not gearUI.classFilter or cls == gearUI.classFilter) then
+                rows[#rows + 1] = {
+                    name = name,
+                    class = cls,
+                    isOnline = item.isOnline,
+                    spec = rec.spec,
+                    preraid = pre,
+                    p1 = p1,
+                    primary = (activePhase == "p1") and p1 or pre,
+                    secondary = (otherPhase == "p1") and p1 or pre,
+                    enchanted = tonumber(rec.enchanted) or 0,
+                    enchantTotal = tonumber(rec.enchantTotal) or 0,
+                    updatedAt = tonumber(rec.updatedAt) or 0,
+                }
+            end
+        end
+    end
+
+    table.sort(rows, function(a, b)
+        if a.primary ~= b.primary then
+            return a.primary > b.primary
+        end
+        if a.secondary ~= b.secondary then
+            return a.secondary > b.secondary
+        end
+        return ns:LowerUTF8(a.name) < ns:LowerUTF8(b.name)
+    end)
+
+    gearUI.rowCount = #rows
+
+    local today = type(date) == "function" and date("%Y-%m-%d", Now()) or ""
+    local yesterday = type(date) == "function" and date("%Y-%m-%d", Now() - 86400) or ""
+    local function ShortAge(ts)
+        if not ts or ts <= 0 or type(date) ~= "function" then
+            return "–"
+        end
+        local day = date("%Y-%m-%d", ts)
+        if day == today then
+            return "heute"
+        elseif day == yesterday then
+            return "gestern"
+        end
+        return date("%d.%m.", ts)
+    end
+
+    local function ClassDisplay(token)
+        local names = _G.LOCALIZED_CLASS_NAMES_MALE
+        if type(names) == "table" and token and names[token] then
+            return names[token]
+        end
+        return token or ""
+    end
+
+    local place, prevScore = 0, nil
+    for idx, entry in ipairs(rows) do
+        if entry.primary ~= prevScore then
+            place = place + 1
+            prevScore = entry.primary
+        end
+        local row = gearUI.rowPool[idx]
+        if not row then
+            row = CreateFrame("Button", nil, gearUI.scrollChild)
+            row:SetHeight(ROW_HEIGHT)
+
+            row.bg = row:CreateTexture(nil, "BACKGROUND")
+            row.bg:SetTexture(WHITE)
+            row.bg:SetAllPoints(row)
+            row.bg:SetVertexColor(0.66, 0.70, 0.58, 0)
+
+            row.hl = row:CreateTexture(nil, "HIGHLIGHT")
+            row.hl:SetTexture(WHITE)
+            row.hl:SetVertexColor(0.66, 0.70, 0.58, 0.14)
+            row.hl:SetAllPoints(row)
+
+            row.sep = row:CreateTexture(nil, "ARTWORK")
+            row.sep:SetTexture(WHITE)
+            row.sep:SetVertexColor(0.55, 0.60, 0.52, 0.28)
+            row.sep:SetHeight(ns:PixelSize(row.sep))
+            row.sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+            row.sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+
+            row.rankText = row:CreateFontString(nil, "OVERLAY", "AeternumGameFontNormal")
+            row.rankText:SetPoint("LEFT", row, "LEFT", 4, 0)
+            row.rankText:SetWidth(28)
+            row.rankText:SetJustifyH("CENTER")
+
+            row.coin = row:CreateTexture(nil, "ARTWORK")
+            row.coin:SetSize(20, 20)
+            row.coin:SetPoint("CENTER", row.rankText, "CENTER", 0, 0)
+            row.coin:Hide()
+
+            row.ageText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+            row.ageText:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+            row.ageText:SetWidth(62)
+            row.ageText:SetJustifyH("RIGHT")
+
+            row.p1Text = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.p1Text:SetPoint("RIGHT", row.ageText, "LEFT", -8, 0)
+            row.p1Text:SetWidth(74)
+            row.p1Text:SetJustifyH("RIGHT")
+
+            row.preText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.preText:SetPoint("RIGHT", row.p1Text, "LEFT", -8, 0)
+            row.preText:SetWidth(74)
+            row.preText:SetJustifyH("RIGHT")
+
+            row.enchText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.enchText:SetPoint("RIGHT", row.preText, "LEFT", -8, 0)
+            row.enchText:SetWidth(66)
+            row.enchText:SetJustifyH("CENTER")
+
+            row.specText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.specText:SetPoint("RIGHT", row.enchText, "LEFT", -8, 0)
+            row.specText:SetWidth(120)
+            row.specText:SetJustifyH("LEFT")
+            row.specText:SetWordWrap(false)
+
+            row.nameText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.nameText:SetPoint("LEFT", row.rankText, "RIGHT", 6, 0)
+            row.nameText:SetPoint("RIGHT", row.specText, "LEFT", -8, 0)
+            row.nameText:SetJustifyH("LEFT")
+            row.nameText:SetWordWrap(false)
+
+            row:SetScript("OnEnter", function(self)
+                local d = self.gsEntry
+                if not d or not GameTooltip then
+                    return
+                end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                local cr, cg, cb = ns:GetClassColor(d.class, nil, 0.93, 0.94, 0.89)
+                GameTooltip:AddLine(d.name, cr, cg, cb)
+                local specLabel = (S and type(S.GetSpecLabel) == "function") and S:GetSpecLabel(d.spec) or (d.spec or "")
+                GameTooltip:AddLine(ClassDisplay(d.class) .. (specLabel ~= "" and (" – " .. specLabel) or ""), 0.75, 0.78, 0.70)
+                GameTooltip:AddLine(" ")
+                local preStr = (S and S:FormatScore(d.preraid) or tostring(d.preraid)) .. " / 10.000"
+                local p1Str = (S and S:FormatScore(d.p1) or tostring(d.p1)) .. " / 10.000"
+                local pr1, pg1, pb1 = 0.87, 0.89, 0.83
+                local pr2, pg2, pb2 = 0.87, 0.89, 0.83
+                if S and type(S.ScoreColor) == "function" then
+                    pr1, pg1, pb1 = S:ScoreColor(d.preraid)
+                    pr2, pg2, pb2 = S:ScoreColor(d.p1)
+                end
+                GameTooltip:AddDoubleLine("Pre-Raid:", preStr, 0.85, 0.87, 0.82, pr1, pg1, pb1)
+                GameTooltip:AddDoubleLine("Phase 1:", p1Str, 0.85, 0.87, 0.82, pr2, pg2, pb2)
+                if d.enchantTotal > 0 then
+                    local er, eg, eb = 0.45, 0.88, 0.40
+                    if d.enchanted < d.enchantTotal then
+                        er, eg, eb = 0.95, 0.80, 0.30
+                    end
+                    GameTooltip:AddDoubleLine("Verzauberungen:", string.format("%d / %d", d.enchanted, d.enchantTotal), 0.85, 0.87, 0.82, er, eg, eb)
+                end
+                if d.updatedAt > 0 and type(date) == "function" then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine("Stand: " .. date("%d.%m.%Y %H:%M", d.updatedAt), 0.55, 0.59, 0.50)
+                end
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function()
+                if GameTooltip then
+                    GameTooltip:Hide()
+                end
+            end)
+
+            gearUI.rowPool[idx] = row
+        end
+
+        row.gsEntry = entry
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", gearUI.scrollChild, "TOPLEFT", 0, -(idx - 1) * ROW_HEIGHT)
+        row:SetPoint("TOPRIGHT", gearUI.scrollChild, "TOPRIGHT", 0, -(idx - 1) * ROW_HEIGHT)
+
+        row.rankText:SetText(tostring(place))
+        local coin = COIN_TEXTURES[place]
+        if coin then
+            row.coin:SetTexture(coin)
+            row.coin:Show()
+            row.rankText:SetTextColor(0.12, 0.08, 0.02)
+        else
+            row.coin:Hide()
+            row.rankText:SetTextColor(0.55, 0.59, 0.50)
+        end
+
+        local cr, cg, cb = ns:GetClassColor(entry.class, nil, 0.87, 0.89, 0.83)
+        row.nameText:SetText(entry.name)
+        row.nameText:SetTextColor(cr, cg, cb)
+        row.nameText:SetAlpha(entry.isOnline and 1 or 0.6)
+
+        local specLabel = (S and type(S.GetSpecLabel) == "function") and S:GetSpecLabel(entry.spec) or (entry.spec or "–")
+        row.specText:SetText(specLabel)
+        row.specText:SetTextColor(0.75, 0.78, 0.70)
+
+        if entry.enchantTotal > 0 then
+            row.enchText:SetText(string.format("%d / %d", entry.enchanted, entry.enchantTotal))
+            if entry.enchanted >= entry.enchantTotal then
+                row.enchText:SetTextColor(0.45, 0.88, 0.40)
+            else
+                row.enchText:SetTextColor(0.95, 0.80, 0.30)
+            end
+        else
+            row.enchText:SetText("–")
+            row.enchText:SetTextColor(0.55, 0.59, 0.50)
+        end
+
+        local preStr = S and S:FormatScore(entry.preraid) or tostring(entry.preraid)
+        local p1Str = S and S:FormatScore(entry.p1) or tostring(entry.p1)
+        row.preText:SetText(preStr)
+        row.p1Text:SetText(p1Str)
+        local sr, sg, sb = 0.87, 0.89, 0.83
+        if activePhase == "preraid" then
+            if S and type(S.ScoreColor) == "function" then
+                sr, sg, sb = S:ScoreColor(entry.preraid)
+            end
+            row.preText:SetTextColor(sr, sg, sb)
+            row.p1Text:SetTextColor(0.64, 0.67, 0.60)
+        else
+            if S and type(S.ScoreColor) == "function" then
+                sr, sg, sb = S:ScoreColor(entry.p1)
+            end
+            row.p1Text:SetTextColor(sr, sg, sb)
+            row.preText:SetTextColor(0.64, 0.67, 0.60)
+        end
+
+        row.ageText:SetText(ShortAge(entry.updatedAt))
+        row.ageText:SetTextColor(0.55, 0.59, 0.50)
+        row.bg:SetVertexColor(0.66, 0.70, 0.58, (idx % 2 == 0) and 0.05 or 0)
+        row:Show()
+    end
+
+    for i = #rows + 1, #gearUI.rowPool do
+        gearUI.rowPool[i]:Hide()
+    end
+    gearUI.scrollChild:SetHeight(math.max(1, #rows * ROW_HEIGHT))
+    gearUI.emptyText:SetShown(#rows == 0)
+end
+
+local function BuildGearPanel(parent)
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    local frame = CreateFrame("Frame", nil, parent, template)
+    frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -72)
+    frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 22)
+    if type(frame.SetBackdrop) == "function" then
+        frame:SetBackdrop({
+            bgFile = WHITE,
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        frame:SetBackdropColor(0.09, 0.11, 0.10, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(frame, 0.09, 0.11, 0.10)
+        frame:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+    frame:Hide()
+    gearUI.frame = frame
+
+    gearUI.phaseButtons = {}
+    local phaseDefs = {
+        { key = "preraid", label = "Pre-Raid" },
+        { key = "p1", label = "Phase 1" },
+    }
+    for i, pd in ipairs(phaseDefs) do
+        local btn = CreateTabLikeButton(frame, pd.label, 86, 22)
+        btn.phaseKey = pd.key
+        btn:SetPoint("TOPLEFT", frame, "TOPLEFT", 10 + (i - 1) * 90, -8)
+        btn:SetScript("OnClick", function(self)
+            if gearUI.phase ~= self.phaseKey then
+                gearUI.phase = self.phaseKey
+                RefreshGearPanel()
+            end
+        end)
+        gearUI.phaseButtons[i] = btn
+    end
+
+    local function ClassOptions()
+        local tokens = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID" }
+        local names = _G.LOCALIZED_CLASS_NAMES_MALE
+        local list = {}
+        for _, tok in ipairs(tokens) do
+            local lbl = (type(names) == "table" and names[tok]) or tok
+            local r, g, b = ns:GetClassColor(tok, nil, 0.87, 0.89, 0.83)
+            list[#list + 1] = { key = tok, label = lbl, r = r, g = g, b = b }
+        end
+        table.sort(list, function(a, b)
+            return ns:LowerUTF8(a.label) < ns:LowerUTF8(b.label)
+        end)
+        return list
+    end
+    gearUI.classDropdown = ns.UI:CreateDropdown(frame, 150, "Alle Klassen", nil, ClassOptions, function(key)
+        gearUI.classFilter = key
+        RefreshGearPanel()
+    end)
+    gearUI.classDropdown:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -10, -7)
+
+    local HEADER_TOP = -38
+    local header = CreateFrame("Frame", nil, frame)
+    header:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, HEADER_TOP)
+    header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, HEADER_TOP)
+    header:SetHeight(20)
+
+    local function HeaderText(text, justify)
+        local fs = header:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+        fs:SetJustifyH(justify)
+        fs:SetWordWrap(false)
+        fs:SetText(text)
+        fs:SetTextColor(0.66, 0.70, 0.58)
+        return fs
+    end
+
+    local rankH = HeaderText("#", "CENTER")
+    rankH:SetPoint("LEFT", header, "LEFT", 4, 0)
+    rankH:SetWidth(28)
+
+    local ageH = HeaderText("Stand", "RIGHT")
+    ageH:SetPoint("RIGHT", header, "RIGHT", -6, 0)
+    ageH:SetWidth(62)
+
+    local p1H = HeaderText("Phase 1", "RIGHT")
+    p1H:SetPoint("RIGHT", ageH, "LEFT", -8, 0)
+    p1H:SetWidth(74)
+
+    local preH = HeaderText("Pre-Raid", "RIGHT")
+    preH:SetPoint("RIGHT", p1H, "LEFT", -8, 0)
+    preH:SetWidth(74)
+
+    local enchH = HeaderText("Verzaub.", "CENTER")
+    enchH:SetPoint("RIGHT", preH, "LEFT", -8, 0)
+    enchH:SetWidth(66)
+
+    local specH = HeaderText("Skillung", "LEFT")
+    specH:SetPoint("RIGHT", enchH, "LEFT", -8, 0)
+    specH:SetWidth(120)
+
+    local nameH = HeaderText("Charakter", "LEFT")
+    nameH:SetPoint("LEFT", rankH, "RIGHT", 6, 0)
+    nameH:SetPoint("RIGHT", specH, "LEFT", -8, 0)
+
+    local line = frame:CreateTexture(nil, "ARTWORK")
+    line:SetTexture(WHITE)
+    line:SetVertexColor(0.29, 0.33, 0.31, 0.75)
+    line:SetHeight(ns:PixelSize(line))
+    line:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -1)
+    line:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -1)
+
+    local scroll = CreateFrame("ScrollFrame", "AeternumScoreboardGearScroll", frame, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, HEADER_TOP - 23)
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, 6)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local current = self:GetVerticalScroll() or 0
+        local maxScroll = self:GetVerticalScrollRange() or 0
+        local nextScroll = current - (delta * ROW_HEIGHT * 3)
+        if nextScroll < 0 then
+            nextScroll = 0
+        elseif nextScroll > maxScroll then
+            nextScroll = maxScroll
+        end
+        self:SetVerticalScroll(nextScroll)
+    end)
+    gearUI.scrollFrame = scroll
+
+    gearUI.scrollChild = CreateFrame("Frame", nil, scroll)
+    gearUI.scrollChild:SetSize(800, 1)
+    scroll:SetScrollChild(gearUI.scrollChild)
+
+    gearUI.emptyText = frame:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
+    gearUI.emptyText:SetPoint("CENTER", frame, "CENTER", -10, -10)
+    gearUI.emptyText:SetWidth(300)
+    gearUI.emptyText:SetText("Noch keine GearScore-Daten empfangen.")
+    gearUI.emptyText:Hide()
+end
+
 local function RefreshList()
     if not rootFrame then
         return
@@ -1523,21 +1926,37 @@ local function RefreshList()
     if SB.Info then
         SB.Info.Refresh()
     end
+    local isGS = (state.sub == "gearscore")
     for _, panel in ipairs(panels) do
-        RefreshPanel(panel)
+        panel.frame:SetShown(not isGS)
+        if not isGS then
+            RefreshPanel(panel)
+        end
+    end
+    if gearUI.frame then
+        gearUI.frame:SetShown(isGS)
+        if isGS then
+            RefreshGearPanel()
+        end
     end
     descText:SetText(SUB_DESCRIPTIONS[state.sub] or "")
     if state.sub == "raid" then
         noteText:SetText("Gezählte Raid-Bosskills je Charakter (live über das Addon erfasst).")
     elseif state.sub == "chest" then
         noteText:SetText("Geplünderte Schatztruhen je Charakter, gezählt wie in AchievementsClassic.")
+    elseif isGS then
+        noteText:SetText("Sortiert nach gewählter Phase (Pre-Raid / Phase 1). Zeigt Gildenmitglieder mit aktuellem Aeternum-Addon.")
     else
         noteText:SetText("Klick auf eine Zeile zeigt die Aufschlüsselung nach Kategorie.")
     end
     if ns.UI and type(ns.UI.SetHeaderStats) == "function" then
-        local total = panels[3]
-        local label = (state.sub == "raid" and "Spieler mit Kills") or (state.sub == "chest" and "Spieler mit Truhen") or "Spieler mit Punkten"
-        ns.UI:SetHeaderStats("scoreboard", string.format("%s: %d", label, total and total.rowCount or 0))
+        if isGS then
+            ns.UI:SetHeaderStats("scoreboard", string.format("Spieler mit GearScore: %d", gearUI.rowCount or 0))
+        else
+            local total = panels[3]
+            local label = (state.sub == "raid" and "Spieler mit Kills") or (state.sub == "chest" and "Spieler mit Truhen") or "Spieler mit Punkten"
+            ns.UI:SetHeaderStats("scoreboard", string.format("%s: %d", label, total and total.rowCount or 0))
+        end
     end
 end
 
@@ -1552,6 +1971,9 @@ local function LayoutPanels()
     for _, panel in ipairs(panels) do
         panel.frame:SetWidth(width)
         panel.scrollChild:SetWidth(math.max(1, width - 34))
+    end
+    if gearUI.scrollChild then
+        gearUI.scrollChild:SetWidth(math.max(1, currentRootWidth - 34))
     end
 end
 
@@ -1695,13 +2117,15 @@ local function Build(parent)
     end
 
     local savedSub = ns:GetFilterString("scoreboard", "sub")
-    if savedSub == "guild" or savedSub == "raid" or savedSub == "chest" then
+    if savedSub == "guild" or savedSub == "raid" or savedSub == "chest" or savedSub == "gearscore" then
         state.sub = savedSub
     end
 
     for i, def in ipairs(PANEL_DEFS) do
         panels[i] = BuildPanel(parent, def, i)
     end
+
+    BuildGearPanel(parent)
 
     if SB.Info then
         SB.Info.Build(parent, function() return state.sub end)
@@ -1745,9 +2169,19 @@ local function Build(parent)
         end
     end)
 
+    if ns.BiSScore and type(ns.BiSScore.RegisterOnChange) == "function" then
+        ns.BiSScore:RegisterOnChange(function()
+            if rootFrame and rootFrame:IsVisible() and state.sub == "gearscore" then
+                RefreshList()
+            end
+        end)
+    end
+
     if type(ns.RegisterUIReset) == "function" then
         ns:RegisterUIReset(function()
             state.sub = "guild"
+            gearUI.phase = "preraid"
+            gearUI.classFilter = nil
             for _, panel in ipairs(panels) do
                 panel.expanded = nil
             end

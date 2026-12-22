@@ -55,6 +55,17 @@ local function BuildBlocks(sub)
         return blocks
     end
 
+    if sub == "gearscore" then
+        Head("GearScore (BiS-Readiness-Score)")
+        Text("Bewertet die angelegte Ausrüstung jedes Charakters auf einer Skala von 0 bis 10.000 (entspricht 0,00 % bis 100,00 %) relativ zur jeweiligen BiS-Liste für Pre-Raid und Phase 1.")
+        Head("Berechnung")
+        Text("Direkte BiS-Treffer zählen 10.000 Punkte (Phase-1-Items im Pre-Raid ebenfalls 10.000), hinterlegte Alternativen mindestens 9.400 bzw. 9.100. Andere Gegenstände werden über skillungsbezogene Stat-Gewichte (mit Item-Level-/Qualitäts-Fallback für reine Proc-Gegenstände) im Verhältnis zum BiS-Slot bewertet.")
+        Text("Ring- und Schmuck-Paare werden automatisch optimal zugeordnet; Zweihandwaffen werden gegenüber Einhand + Nebenhand fair zusammengefasst. Verzauberungen werden getrennt ausgewiesen (Anzahl verzauberter Slots aus der BiS-Verzauberungsliste).")
+        Head("Wertung & Abgleich")
+        Text("Jeder Charakter wird für sich erfasst. Die Addons gleichen den aktuellen GearScore bei Ausrüstungs- oder Skillungswechsel sowie nach dem Login automatisch über den Gildenkanal ab (nur Gildenmitglieder mit aktuellem Aeternum-Addon).")
+        return blocks
+    end
+
     local group = string.format("mind. %d Gildenmitglieder in der Gruppe", R.openWorldMinGuild)
 
     Head("Gildenscore")

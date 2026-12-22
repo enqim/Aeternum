@@ -80,6 +80,8 @@ local headingText, subText, emptyText
 local classHost, specHost
 
 local selectedClass, selectedSpec, selectedSlot
+local scoreUI = {}
+local currentScore = nil
 
 -- ---------------------------------------------------------------------------
 -- Daten
@@ -218,6 +220,137 @@ local function HasGearDataForClass(classToken)
     return type(ns.BiSGear) == "table" and type(ns.BiSGear[classToken]) == "table"
 end
 
+local function IsViewingOwnClass()
+    if type(UnitClass) ~= "function" then
+        return false
+    end
+    local _, playerClass = UnitClass("player")
+    return selectedClass ~= nil and selectedClass == playerClass
+end
+
+local function MatchLabel(match)
+    if match == "bis1" then
+        return "|cff4ef280Beste Wahl|r"
+    elseif match == "bisHigher" then
+        return "|cff4ef280Phase-1 BiS|r"
+    elseif match == "bisAlt" then
+        return "|cff73e066Alternative|r"
+    elseif match == "stat" then
+        return "|cfff2cc4dStat-Vergleich|r"
+    elseif match == "fallback" then
+        return "|cffa0a898Schätzwert|r"
+    elseif match == "empty" then
+        return "|cffeb6b52Leer|r"
+    end
+    return ""
+end
+
+local function SlotBarColor(sr)
+    if not sr or sr.handledBy2H then
+        return nil
+    end
+    if sr.match == "bis1" or sr.match == "bisHigher" then
+        return 0.30, 0.95, 0.50, 0.95
+    elseif sr.match == "bisAlt" or (sr.ratio or 0) >= 0.80 then
+        return 0.45, 0.88, 0.40, 0.95
+    elseif (sr.ratio or 0) >= 0.55 then
+        return 0.95, 0.80, 0.30, 0.95
+    elseif sr.match == "empty" then
+        return 0.35, 0.38, 0.36, 0.70
+    end
+    return 0.92, 0.42, 0.32, 0.95
+end
+
+local function RecomputeScore()
+    if activeTab == "gear" and IsViewingOwnClass() and ns.BiSScore and HasGearDataForClass(selectedClass) and selectedSpec then
+        currentScore = ns.BiSScore:Compute(selectedClass, selectedSpec, selectedPhase)
+    else
+        currentScore = nil
+    end
+end
+
+local function UpdateScoreBarFill()
+    if not scoreUI.barBg or not scoreUI.barFill then
+        return
+    end
+    local w = scoreUI.barBg:GetWidth() or 0
+    if w <= 2 then
+        return
+    end
+    local ratio = 0
+    if currentScore and ns.BiSScore and ns.BiSScore.SCALE_MAX and ns.BiSScore.SCALE_MAX > 0 then
+        ratio = math.max(0, math.min(1, (currentScore.score or 0) / ns.BiSScore.SCALE_MAX))
+    end
+    if ratio <= 0 then
+        scoreUI.barFill:Hide()
+    else
+        scoreUI.barFill:SetWidth(math.max(2, w * ratio))
+        if currentScore and ns.BiSScore then
+            local r, g, b = ns.BiSScore:ScoreColor(currentScore.score)
+            scoreUI.barFill:SetVertexColor(r, g, b, 0.95)
+        end
+        scoreUI.barFill:Show()
+    end
+end
+
+local function ShowScoreTooltip(owner)
+    if not currentScore or not ns.BiSScore then
+        return
+    end
+    local S = ns.BiSScore
+    GameTooltip:SetOwner(owner, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine("Aeternum BiS-Readiness-Score", 1, 0.82, 0)
+    GameTooltip:AddLine(ClassLabel(currentScore.class) .. " – " .. (SPEC_LABEL[currentScore.spec] or currentScore.spec), 0.75, 0.78, 0.70)
+    GameTooltip:AddLine(" ")
+
+    local pre = (currentScore.phase == "preraid") and currentScore or S:Compute(currentScore.class, currentScore.spec, "preraid")
+    local p1 = (currentScore.phase == "p1") and currentScore or S:Compute(currentScore.class, currentScore.spec, "p1")
+    if pre then
+        local r, g, b = S:ScoreColor(pre.score)
+        GameTooltip:AddDoubleLine("Pre-Raid:", string.format("%s / 10.000", S:FormatScore(pre.score)), 0.9, 0.9, 0.88, r, g, b)
+    end
+    if p1 then
+        local r, g, b = S:ScoreColor(p1.score)
+        GameTooltip:AddDoubleLine("Phase 1:", string.format("%s / 10.000", S:FormatScore(p1.score)), 0.9, 0.9, 0.88, r, g, b)
+    end
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddDoubleLine(
+        "BiS-Treffer:",
+        string.format("%d Beste Wahl · %d Alt. (von %d)", currentScore.bisExact or 0, currentScore.bisAlt or 0, currentScore.bisTotal or 0),
+        0.75, 0.78, 0.70, 0.93, 0.94, 0.89
+    )
+    if (currentScore.enchantTotal or 0) > 0 then
+        local er, eg, eb = 0.45, 0.88, 0.40
+        if (currentScore.enchanted or 0) < currentScore.enchantTotal then
+            er, eg, eb = 0.95, 0.80, 0.30
+        end
+        GameTooltip:AddDoubleLine(
+            "Verzauberungen:",
+            string.format("%d / %d", currentScore.enchanted or 0, currentScore.enchantTotal),
+            0.75, 0.78, 0.70, er, eg, eb
+        )
+        if type(currentScore.missingEnchants) == "table" and #currentScore.missingEnchants > 0 then
+            GameTooltip:AddLine("Fehlt: " .. table.concat(currentScore.missingEnchants, ", "), 0.64, 0.67, 0.60, true)
+        end
+    end
+
+    if type(currentScore.upgrades) == "table" and #currentScore.upgrades > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Größte Upgrades (" .. ((currentScore.phase == "p1") and "Phase 1" or "Pre-Raid") .. "):", 0.72, 0.77, 0.63)
+        for _, up in ipairs(currentScore.upgrades) do
+            GameTooltip:AddDoubleLine(
+                up.label .. ": " .. (up.bisName or "?"),
+                string.format("+%s Pkt", S:FormatScore(up.gain)),
+                0.88, 0.90, 0.86, 0.45, 0.88, 0.40
+            )
+        end
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Rein lokale Berechnung auf Basis deiner Ausrüstung.", 0.55, 0.58, 0.53)
+    GameTooltip:Show()
+end
+
 -- ---------------------------------------------------------------------------
 -- Symbole und Tooltips
 
@@ -317,6 +450,40 @@ local function ShowSlotTooltip(btn)
                 end
             end
             GameTooltip:AddLine("Shift-Klick: beste Wahl im Chat verlinken", 0.64, 0.67, 0.60)
+        end
+        if currentScore and ns.BiSScore and btn.def.gearKey and type(currentScore.slots) == "table" then
+            local sr = currentScore.slots[btn.def.gearKey]
+            if sr then
+                GameTooltip:AddLine(" ")
+                if sr.handledBy2H then
+                    GameTooltip:AddLine("Zweihandwaffe angelegt (zählt über Waffe)", 0.64, 0.67, 0.60)
+                else
+                    local slotScore = sr.slotScore or math.floor((sr.ratio or 0) * ns.BiSScore.SCALE_MAX + 0.5)
+                    GameTooltip:AddDoubleLine(
+                        "Dein Slot: " .. ns.BiSScore:FormatScore(slotScore) .. " / 10.000",
+                        MatchLabel(sr.match),
+                        0.93, 0.94, 0.89
+                    )
+                    if sr.eqItem and sr.eqItem.id then
+                        local eqName, eqQual = GearItemInfo(sr.eqItem.id)
+                        local er, eg, eb = QualityRGB(eqQual)
+                        GameTooltip:AddLine("Angelegt: " .. (sr.eqItem.name or eqName), er, eg, eb)
+                    end
+                    if (sr.gain or 0) > 0 then
+                        GameTooltip:AddLine(
+                            string.format("Potenzial: +%s Pkt durch Beste Wahl", ns.BiSScore:FormatScore(sr.gain)),
+                            0.45, 0.88, 0.40
+                        )
+                    end
+                    if sr.enchanted ~= nil then
+                        if sr.enchanted then
+                            GameTooltip:AddLine("Verzauberung: Aktiv", 0.45, 0.88, 0.40)
+                        else
+                            GameTooltip:AddLine("Verzauberung: Fehlt", 0.95, 0.80, 0.30)
+                        end
+                    end
+                end
+            end
         end
         GameTooltip:Show()
         return
@@ -459,6 +626,13 @@ local function CreateSlotButton(parent, def)
     btn.count = btn:CreateFontString(nil, "OVERLAY", "AeternumNumberFontNormalSmall")
     btn.count:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -2, 2)
 
+    btn.scoreBar = btn:CreateTexture(nil, "OVERLAY", nil, 2)
+    btn.scoreBar:SetTexture(WHITE)
+    btn.scoreBar:SetHeight(3)
+    btn.scoreBar:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 2, 1)
+    btn.scoreBar:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -2, 1)
+    btn.scoreBar:Hide()
+
     btn:SetScript("OnEnter", ShowSlotTooltip)
     btn:SetScript("OnLeave", function()
         GameTooltip:Hide()
@@ -506,7 +680,21 @@ local function UpdateSlotButton(btn)
             btn.count:SetText("")
         end
         btn.selected:SetShown(selectedSlot == btn.def)
+        if btn.scoreBar then
+            local sr = (currentScore and btn.def.gearKey and type(currentScore.slots) == "table")
+                and currentScore.slots[btn.def.gearKey] or nil
+            local r, g, b, a = SlotBarColor(sr)
+            if r then
+                btn.scoreBar:SetVertexColor(r, g, b, a)
+                btn.scoreBar:Show()
+            else
+                btn.scoreBar:Hide()
+            end
+        end
         return
+    end
+    if btn.scoreBar then
+        btn.scoreBar:Hide()
     end
     local choices = GetChoices(btn.def.key)
     if choices then
@@ -784,6 +972,68 @@ local function HideConsumables()
     end
 end
 
+local function ApplyDetailLayout(showCard)
+    local headY = showCard and -152 or -74
+    local subY = showCard and -156 or -78
+    local lineY = showCard and -182 or -104
+    local emptyY = showCard and -218 or -140
+    local listStartY = showCard and 190 or 112
+    headingText:ClearAllPoints()
+    headingText:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 14, headY)
+    subText:ClearAllPoints()
+    subText:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -14, subY)
+    if scoreUI.detailLine then
+        scoreUI.detailLine:ClearAllPoints()
+        scoreUI.detailLine:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, lineY)
+        scoreUI.detailLine:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -10, lineY)
+    end
+    emptyText:ClearAllPoints()
+    emptyText:SetPoint("TOP", detailPanel, "TOP", 0, emptyY)
+    return listStartY
+end
+
+local function UpdateScoreCard()
+    if not scoreUI.card then
+        return false
+    end
+    local showCard = (activeTab == "gear") and (currentScore ~= nil) and (ns.BiSScore ~= nil)
+    scoreUI.card:SetShown(showCard)
+    if not showCard then
+        return false
+    end
+    local S = ns.BiSScore
+    local phaseLabel = (selectedPhase == "p1") and "Phase 1" or "Pre-Raid"
+    local r, g, b = S:ScoreColor(currentScore.score)
+    scoreUI.title:SetText(string.format("BiS-Score (%s): %s / 10.000", phaseLabel, S:FormatScore(currentScore.score)))
+    scoreUI.title:SetTextColor(r, g, b)
+
+    if (currentScore.enchantTotal or 0) > 0 then
+        scoreUI.enchantText:SetText(string.format("Verzauberungen: %d / %d", currentScore.enchanted or 0, currentScore.enchantTotal))
+        if (currentScore.enchanted or 0) >= currentScore.enchantTotal then
+            scoreUI.enchantText:SetTextColor(0.45, 0.88, 0.40)
+        else
+            scoreUI.enchantText:SetTextColor(0.95, 0.80, 0.30)
+        end
+    else
+        scoreUI.enchantText:SetText("")
+    end
+
+    UpdateScoreBarFill()
+
+    if type(currentScore.upgrades) == "table" and #currentScore.upgrades > 0 then
+        local parts = {}
+        for _, up in ipairs(currentScore.upgrades) do
+            parts[#parts + 1] = string.format("%s (+%s)", up.label, S:FormatScore(up.gain))
+        end
+        scoreUI.upgradesText:SetText("Größte Upgrades: " .. table.concat(parts, " · "))
+        scoreUI.upgradesText:SetTextColor(0.75, 0.78, 0.70)
+    else
+        scoreUI.upgradesText:SetText(string.format("Alle Slots auf BiS-Niveau! (BiS-Treffer: %d / %d)", (currentScore.bisExact or 0) + (currentScore.bisAlt or 0), currentScore.bisTotal or 0))
+        scoreUI.upgradesText:SetTextColor(0.45, 0.88, 0.40)
+    end
+    return true
+end
+
 local function RefreshDetail()
     if not detailPanel then
         return
@@ -805,6 +1055,9 @@ local function RefreshDetail()
             StyleFlat(pb, pb.phaseKey == selectedPhase)
         end
     end
+
+    local showCard = UpdateScoreCard()
+    local listStartY = ApplyDetailLayout(showCard)
 
     if activeTab == "consumables" then
         for _, row in ipairs(rowPool) do
@@ -851,8 +1104,8 @@ local function RefreshDetail()
             local name, qual = GearItemInfo(item.id)
             local r, g, b = QualityRGB(qual)
             row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 8, -(112 + (index - 1) * ROW_H))
-            row:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -8, -(112 + (index - 1) * ROW_H))
+            row:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 8, -(listStartY + (index - 1) * ROW_H))
+            row:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -8, -(listStartY + (index - 1) * ROW_H))
             row.entryId, row.entryKind = item.id, "item"
             row.entrySource, row.entryName = "gear", name
             row.icon:SetTexture(IconFor(item.id, "item"))
@@ -1074,7 +1327,14 @@ local function EnsureSelection()
     end
     if not specValid then
         local _, playerClass = UnitClass("player")
-        local mine = selectedClass == playerClass and PlayerSpec(playerClass) or nil
+        local mine = nil
+        if selectedClass == playerClass then
+            if ns.BiSScore and type(ns.BiSScore.GetPreferredPlayerSpec) == "function" then
+                mine = ns.BiSScore:GetPreferredPlayerSpec()
+            else
+                mine = PlayerSpec(playerClass)
+            end
+        end
         local mineValid = false
         for _, spec in ipairs(specs) do
             if spec == mine then
@@ -1325,6 +1585,7 @@ function ns.BiSPage.Refresh()
     RebuildClassButtons()
     RebuildSpecButtons()
     StyleSelectors()
+    RecomputeScore()
     RefreshSlots()
     RefreshDetail()
 end
@@ -1512,6 +1773,8 @@ local function Build(parent)
     detailPanel:HookScript("OnSizeChanged", function()
         if activeTab == "consumables" then
             RefreshDetail()
+        elseif activeTab == "gear" and scoreUI.card and scoreUI.card:IsShown() then
+            UpdateScoreBarFill()
         end
     end)
 
@@ -1519,6 +1782,67 @@ local function Build(parent)
     specHost:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, -40)
     specHost:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -10, -40)
     specHost:SetHeight(24)
+
+    -- Kompakte BiS-Readiness-Score-Karte (nur im Gear-Tab bei eigener Klasse sichtbar)
+    local card = CreateFrame("Frame", nil, detailPanel, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    card:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, -70)
+    card:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -10, -70)
+    card:SetHeight(74)
+    if type(card.SetBackdrop) == "function" then
+        card:SetBackdrop({
+            bgFile = WHITE,
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        card:SetBackdropColor(0.06, 0.08, 0.07, 0.88)
+        card:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+    card:EnableMouse(true)
+    card:SetScript("OnEnter", ShowScoreTooltip)
+    card:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    card:Hide()
+
+    local scoreTitle = card:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+    scoreTitle:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -10)
+    scoreTitle:SetJustifyH("LEFT")
+
+    local enchantText = card:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    enchantText:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -12)
+    enchantText:SetJustifyH("RIGHT")
+
+    local barBg = CreateFrame("Frame", nil, card)
+    barBg:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -34)
+    barBg:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -34)
+    barBg:SetHeight(9)
+    local barBgTex = barBg:CreateTexture(nil, "BACKGROUND")
+    barBgTex:SetTexture(WHITE)
+    barBgTex:SetAllPoints(barBg)
+    barBgTex:SetVertexColor(0.14, 0.17, 0.16, 0.95)
+    local barFill = barBg:CreateTexture(nil, "ARTWORK")
+    barFill:SetTexture(WHITE)
+    barFill:SetPoint("TOPLEFT", barBg, "TOPLEFT", 0, 0)
+    barFill:SetPoint("BOTTOMLEFT", barBg, "BOTTOMLEFT", 0, 0)
+    barFill:SetWidth(2)
+    barFill:Hide()
+    barBg:SetScript("OnSizeChanged", UpdateScoreBarFill)
+
+    local upgradesText = card:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    upgradesText:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -50)
+    upgradesText:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -50)
+    upgradesText:SetJustifyH("LEFT")
+    upgradesText:SetWordWrap(false)
+
+    scoreUI.card = card
+    scoreUI.title = scoreTitle
+    scoreUI.enchantText = enchantText
+    scoreUI.barBg = barBg
+    scoreUI.barFill = barFill
+    scoreUI.upgradesText = upgradesText
 
     headingText = detailPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     headingText:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 14, -74)
@@ -1535,10 +1859,20 @@ local function Build(parent)
     line:SetHeight(ns:PixelSize(line))
     line:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, -104)
     line:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -10, -104)
+    scoreUI.detailLine = line
 
     emptyText = detailPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     emptyText:SetPoint("TOP", detailPanel, "TOP", 0, -140)
     emptyText:Hide()
+
+    if not scoreUI.registered and ns.BiSScore and type(ns.BiSScore.RegisterOnChange) == "function" then
+        scoreUI.registered = true
+        ns.BiSScore:RegisterOnChange(function()
+            if rootFrame and rootFrame:IsShown() then
+                ns.BiSPage.Refresh()
+            end
+        end)
+    end
 
     Relayout()
     ns.BiSPage.Refresh()
