@@ -70,7 +70,7 @@ local slotButtons = {}
 local rowPool = {}
 local classDropdown
 local activeTab = "enchants" -- "gear", "enchants", "consumables"
-local selectedPhase = "preraid"
+local selectedPhase = "p1"
 local gearTab, consBtn, enchTab, consHeaders, consEmpty = nil, nil, nil, {}, {}
 local phaseHost
 local phaseButtons = {}
@@ -232,13 +232,13 @@ local function MatchLabel(match)
     if match == "bis1" then
         return "|cff4ef280Beste Wahl|r"
     elseif match == "bisHigher" then
-        return "|cff4ef280Phase-1 BiS|r"
+        return "|cff4ef280Phase 1 (T1) BiS|r"
     elseif match == "bisAlt" then
         return "|cff73e066Alternative|r"
     elseif match == "stat" then
         return "|cfff2cc4dStat-Vergleich|r"
     elseif match == "fallback" then
-        return "|cffa0a898Schätzwert|r"
+        return "|cffa0a898Effekt-Schätzwert|r"
     elseif match == "empty" then
         return "|cffeb6b52Leer|r"
     end
@@ -303,15 +303,15 @@ local function ShowScoreTooltip(owner)
     GameTooltip:AddLine(ClassLabel(currentScore.class) .. " – " .. (SPEC_LABEL[currentScore.spec] or currentScore.spec), 0.75, 0.78, 0.70)
     GameTooltip:AddLine(" ")
 
-    local pre = (currentScore.phase == "preraid") and currentScore or S:Compute(currentScore.class, currentScore.spec, "preraid")
     local p1 = (currentScore.phase == "p1") and currentScore or S:Compute(currentScore.class, currentScore.spec, "p1")
+    local pre = (currentScore.phase == "preraid") and currentScore or S:Compute(currentScore.class, currentScore.spec, "preraid")
+    if p1 then
+        local r, g, b = S:ScoreColor(p1.score)
+        GameTooltip:AddDoubleLine("Phase 1 (T1):", string.format("%s / 10.000", S:FormatScore(p1.score)), 0.9, 0.9, 0.88, r, g, b)
+    end
     if pre then
         local r, g, b = S:ScoreColor(pre.score)
         GameTooltip:AddDoubleLine("Pre-Raid:", string.format("%s / 10.000", S:FormatScore(pre.score)), 0.9, 0.9, 0.88, r, g, b)
-    end
-    if p1 then
-        local r, g, b = S:ScoreColor(p1.score)
-        GameTooltip:AddDoubleLine("Phase 1:", string.format("%s / 10.000", S:FormatScore(p1.score)), 0.9, 0.9, 0.88, r, g, b)
     end
 
     GameTooltip:AddLine(" ")
@@ -337,7 +337,7 @@ local function ShowScoreTooltip(owner)
 
     if type(currentScore.upgrades) == "table" and #currentScore.upgrades > 0 then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("Größte Upgrades (" .. ((currentScore.phase == "p1") and "Phase 1" or "Pre-Raid") .. "):", 0.72, 0.77, 0.63)
+        GameTooltip:AddLine("Größte Upgrades (" .. ((currentScore.phase == "p1") and "Phase 1 (T1)" or "Pre-Raid") .. "):", 0.72, 0.77, 0.63)
         for _, up in ipairs(currentScore.upgrades) do
             GameTooltip:AddDoubleLine(
                 up.label .. ": " .. (up.bisName or "?"),
@@ -465,9 +465,43 @@ local function ShowSlotTooltip(btn)
                         0.93, 0.94, 0.89
                     )
                     if sr.eqItem and sr.eqItem.id then
-                        local eqName, eqQual = GearItemInfo(sr.eqItem.id)
+                        local eqName = sr.eqItem.name
+                        local eqQual = (sr.eqItem.qual and sr.eqItem.qual > 0) and sr.eqItem.qual or nil
+                        if (not eqName or eqName == "") and type(sr.eqItem.link) == "string" then
+                            eqName = sr.eqItem.link:match("%[(.-)%]")
+                        end
+                        if (not eqName or eqName == "") and btn.def.token and type(GetInventorySlotInfo) == "function" and type(GetInventoryItemLink) == "function" then
+                            local okS, sId = pcall(GetInventorySlotInfo, btn.def.token)
+                            if okS and sId then
+                                local okL, liveLink = pcall(GetInventoryItemLink, "player", sId)
+                                if okL and type(liveLink) == "string" then
+                                    eqName = liveLink:match("%[(.-)%]")
+                                end
+                            end
+                        end
+                        if not eqQual and sr.eqItem.link and type(GetItemInfo) == "function" then
+                            local okI, _, _, gQual = pcall(GetItemInfo, sr.eqItem.link)
+                            if okI and tonumber(gQual) then
+                                eqQual = tonumber(gQual)
+                            end
+                        end
+                        local fallbackName, fallbackQual = GearItemInfo(sr.eqItem.id)
+                        eqName = (eqName and eqName ~= "") and eqName or fallbackName
+                        eqQual = eqQual or fallbackQual
                         local er, eg, eb = QualityRGB(eqQual)
-                        GameTooltip:AddLine("Angelegt: " .. (sr.eqItem.name or eqName), er, eg, eb)
+                        GameTooltip:AddLine("Angelegt: " .. eqName, er, eg, eb)
+                    end
+                    local eqEP = sr.eqEP or math.floor((sr.eqVal or 0) + 0.5)
+                    local bisEP = sr.bisEP or math.floor((sr.refVal or 0) + 0.5)
+                    if sr.match == "bis1" or sr.match == "bisHigher" then
+                        if bisEP > 0 then
+                            GameTooltip:AddLine(string.format("Nutzwert: BiS-Referenz (%d EP · 100 %%)", bisEP), 0.72, 0.77, 0.63)
+                        end
+                    elseif sr.match == "fallback" then
+                        GameTooltip:AddLine("Nutzwert: Keine direkten Stats (Effekt-Schätzwert)", 0.64, 0.67, 0.60)
+                    elseif bisEP > 0 and (sr.match == "stat" or (sr.match == "bisAlt" and eqEP > 0)) then
+                        local pct = math.floor((sr.ratio or 0) * 100 + 0.5)
+                        GameTooltip:AddLine(string.format("Nutzwert: %d EP von %d EP (%d %%)", eqEP, bisEP, pct), 0.75, 0.78, 0.70)
                     end
                     if (sr.gain or 0) > 0 then
                         GameTooltip:AddLine(
@@ -1002,7 +1036,7 @@ local function UpdateScoreCard()
         return false
     end
     local S = ns.BiSScore
-    local phaseLabel = (selectedPhase == "p1") and "Phase 1" or "Pre-Raid"
+    local phaseLabel = (selectedPhase == "p1") and "Phase 1 (T1)" or "Pre-Raid"
     local r, g, b = S:ScoreColor(currentScore.score)
     scoreUI.title:SetText(string.format("BiS-Score (%s): %s / 10.000", phaseLabel, S:FormatScore(currentScore.score)))
     scoreUI.title:SetTextColor(r, g, b)
@@ -1080,7 +1114,7 @@ local function RefreshDetail()
     end
 
     if activeTab == "gear" then
-        local phaseLabel = (selectedPhase == "p1") and "Phase 1" or "Pre-Raid"
+        local phaseLabel = (selectedPhase == "p1") and "Phase 1 (T1)" or "Pre-Raid"
         headingText:SetText(def and def.label or "Gear")
         if selectedClass and selectedSpec then
             subText:SetText(ClassLabel(selectedClass) .. " – " .. (SPEC_LABEL[selectedSpec] or selectedSpec) .. " (" .. phaseLabel .. ")")
@@ -1629,7 +1663,7 @@ local function Build(parent)
     gearTab:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Gear", 1, 0.82, 0)
-        GameTooltip:AddLine("Best-in-Slot-Ausrüstung (Pre-Raid / Phase 1). Daten werden klassenweise gepflegt.", 0.64, 0.67, 0.60, true)
+        GameTooltip:AddLine("Best-in-Slot-Ausrüstung (Phase 1 (T1) & Pre-Raid). Daten werden klassenweise gepflegt.", 0.64, 0.67, 0.60, true)
         GameTooltip:Show()
     end)
     gearTab:SetScript("OnLeave", function()
@@ -1664,6 +1698,138 @@ local function Build(parent)
     consBtn:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
+
+    -- Info-Button (?) und kompaktes Erklär-Overlay zum BiS-Score
+    local infoBtn = CreateFrame("Button", nil, parent)
+    infoBtn:SetSize(22, 22)
+    infoBtn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -2)
+    infoBtn:RegisterForClicks("LeftButtonUp")
+    local infoIcon = infoBtn:CreateTexture(nil, "ARTWORK")
+    infoIcon:SetTexture("Interface\\FriendsFrame\\InformationIcon")
+    infoIcon:SetAllPoints(infoBtn)
+    infoIcon:SetVertexColor(0.66, 0.70, 0.58, 1)
+    local infoHl = infoBtn:CreateTexture(nil, "HIGHLIGHT")
+    infoHl:SetTexture("Interface\\FriendsFrame\\InformationIcon")
+    infoHl:SetAllPoints(infoBtn)
+    infoHl:SetVertexColor(1, 1, 1, 0.35)
+    infoHl:SetBlendMode("ADD")
+
+    local infoFrame = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    infoFrame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -30)
+    infoFrame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+    infoFrame:SetFrameLevel((parent:GetFrameLevel() or 1) + 20)
+    infoFrame:EnableMouse(true)
+    if type(infoFrame.SetBackdrop) == "function" then
+        infoFrame:SetBackdrop({
+            bgFile = WHITE,
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        infoFrame:SetBackdropColor(0.09, 0.11, 0.10, 0.97)
+        infoFrame:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+    infoFrame:Hide()
+
+    local infoScroll = CreateFrame("ScrollFrame", "AeternumBiSInfoScroll", infoFrame, "UIPanelScrollFrameTemplate")
+    infoScroll:SetPoint("TOPLEFT", infoFrame, "TOPLEFT", 12, -12)
+    infoScroll:SetPoint("BOTTOMRIGHT", infoFrame, "BOTTOMRIGHT", -30, 12)
+    local infoChild = CreateFrame("Frame", nil, infoScroll)
+    infoChild:SetSize(600, 1)
+    infoScroll:SetScrollChild(infoChild)
+    infoScroll:EnableMouseWheel(true)
+    infoScroll:SetScript("OnMouseWheel", function(self, delta)
+        local cur = self:GetVerticalScroll() or 0
+        local maxS = self:GetVerticalScrollRange() or 0
+        self:SetVerticalScroll(math.max(0, math.min(maxS, cur - delta * 40)))
+    end)
+
+    local INFO_BLOCKS = {
+        { head = "Aeternum BiS-Score (0 – 10.000)" },
+        { text = "Der Score misst auf einer Skala von 0 bis 10.000 (0,00 % bis 100,00 %), wie nah deine angelegte Ausrüstung an der Best-in-Slot-Vorgabe deiner Skillung liegt." },
+        { text = "Phase 1 (T1) ist der aktuell freigeschaltete Raid-Content (Tier-1-Stufe: Geschmolzener Kern, Onyxia & aktuelle Phase-1-Items) und dient als Standard-Ansicht. Pre-Raid entspricht dem besten erreichbaren Einstiegs-Gear vor den Raids (T0/T0.5, 5er-Dungeons, Quests, Handwerk & Ruf). Ein Phase-1-(T1)-BiS-Teil zählt im Pre-Raid ebenfalls als 100 %." },
+        { head = "Lineares Anteilsmodell (Item-EP / BiS-EP)" },
+        { text = "Jeder Gegenstand erhält einen skillungsbezogenen Nutzwert in Effektiven Punkten (EP) aus seinen Stats (Stärke, Beweglichkeit, Zaubermacht, Trefferwert, Krit usw.). Dein Slot-Anteil ist einfach: angelegte EP ÷ BiS-EP." },
+        { text = "Beispiel: Erreicht deine Hose 70 EP und die BiS-Hose 100 EP, zählt dieser Slot exakt 70 % (7.000). Die genaue Rechnung siehst du direkt im Slot-Tooltip." },
+        { head = "BiS-Treffer, Effekt-Items & Schätzwerte" },
+        { text = "Direkte BiS-Treffer zählen 100 % (Alternativen je nach Rang mindestens 90 % bzw. 85 %). Ist BiS #1 ein Spezial-Effekt-Item mit wenigen Basis-Stats (z. B. Wolfskopfhelm oder Meuteverprügler), wird das BiS-EP aus der stärksten hinterlegten Alternative (+5 %) bzw. einem Stufe-60-Mindestbudget gebildet." },
+        { text = "Hat ein getragenes Item selbst gar keine direkten Stats (z. B. unbekanntes Proc-Trinket oder Relikt), greift ein konservativer Effekt-Schätzwert nach Item-Level und Qualität (maximal 68 %)." },
+        { head = "Slot-Gewichtung, Paare & Zweihandwaffen" },
+        { text = "Wichtige Slots (Waffe, Brust, Kopf, Beine) wiegen stärker als kleinere Slots (Armschienen, Hals, Umhang). Ringe und Schmuck werden paarweise automatisch in der besten Zuordnung gewertet; Zweihandwaffen werden fair gegen Einhand + Nebenhand zusammengefasst." },
+        { head = "Verzauberungen & Scoreboard-Abgleich" },
+        { text = "Verzauberungen fließen bewusst nicht in die Gear-Zahl ein, sondern stehen getrennt daneben (Anzahl verzauberter Slots aus der BiS-Verzauberungsliste)." },
+        { text = "Im Scoreboard unter GearScore wird stets nur die aktuell höchste freigeschaltete Raid-Phase gewertet (derzeit Phase 1 (T1)). Der Abgleich erfolgt automatisch mit allen Gildenmitgliedern, die das aktuelle Aeternum-Addon nutzen." },
+    }
+    local infoRows = {}
+    for i, blk in ipairs(INFO_BLOCKS) do
+        local isHead = blk.head ~= nil
+        local fs = infoChild:CreateFontString(nil, "ARTWORK", isHead and "AeternumGameFontNormal" or "AeternumGameFontHighlight")
+        fs:SetJustifyH("LEFT")
+        fs:SetJustifyV("TOP")
+        fs:SetSpacing(3)
+        fs:SetWordWrap(true)
+        fs:SetText(isHead and blk.head or blk.text)
+        if isHead then
+            fs:SetTextColor(0.66, 0.70, 0.58)
+        else
+            fs:SetTextColor(0.87, 0.89, 0.83)
+        end
+        infoRows[i] = { fs = fs, isHead = isHead }
+    end
+
+    local function LayoutInfoOverlay()
+        if not infoFrame:IsShown() then
+            return
+        end
+        local w = math.max(300, (infoScroll:GetWidth() or 600) - 4)
+        infoChild:SetWidth(w)
+        local y = 0
+        for _, row in ipairs(infoRows) do
+            if row.isHead and y > 0 then
+                y = y + 10
+            end
+            row.fs:ClearAllPoints()
+            row.fs:SetPoint("TOPLEFT", infoChild, "TOPLEFT", 0, -y)
+            row.fs:SetWidth(w)
+            local h = type(row.fs.GetStringHeight) == "function" and row.fs:GetStringHeight() or 0
+            if type(h) ~= "number" or h <= 0 then
+                h = row.isHead and 16 or 32
+            end
+            y = y + h + (row.isHead and 5 or 6)
+        end
+        infoChild:SetHeight(math.max(1, y + 8))
+    end
+
+    infoScroll:SetScript("OnSizeChanged", function(_, width)
+        if width and width > 40 then
+            LayoutInfoOverlay()
+        end
+    end)
+    infoBtn:SetScript("OnClick", function()
+        if infoFrame:IsShown() then
+            infoFrame:Hide()
+        else
+            infoFrame:Show()
+            infoScroll:SetVerticalScroll(0)
+            LayoutInfoOverlay()
+        end
+    end)
+    infoBtn:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText("Wie funktioniert der BiS-Score?")
+            GameTooltip:Show()
+        end
+    end)
+    infoBtn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    scoreUI.infoBtn = infoBtn
+    scoreUI.infoFrame = infoFrame
 
     local body = CreateFrame("Frame", nil, parent)
     body:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -30)
@@ -1749,14 +1915,15 @@ local function Build(parent)
     -- Phasen-Umschalter (nur im Gear-Tab sichtbar)
     phaseHost = CreateFrame("Frame", nil, classHost)
     phaseHost:SetPoint("TOPRIGHT", classHost, "TOPRIGHT", 0, 0)
-    phaseHost:SetSize(184, 24)
+    phaseHost:SetSize(198, 24)
     local phases = (type(ns.BiSGearPhases) == "table" and #ns.BiSGearPhases > 0) and ns.BiSGearPhases or {
         { key = "preraid", label = "Pre-Raid" },
-        { key = "p1", label = "Phase 1" },
+        { key = "p1", label = "Phase 1 (T1)" },
     }
     local px = 0
     for i, ph in ipairs(phases) do
-        local pb = MakeFlatButton(phaseHost, ph.label, 88)
+        local bw = (ph.key == "p1") and 106 or 88
+        local pb = MakeFlatButton(phaseHost, ph.label, bw)
         pb.phaseKey = ph.key
         pb:SetPoint("TOPLEFT", phaseHost, "TOPLEFT", px, 0)
         pb:SetScript("OnClick", function(self)
@@ -1766,7 +1933,7 @@ local function Build(parent)
             end
         end)
         phaseButtons[i] = pb
-        px = px + 92
+        px = px + bw + 4
     end
     phaseHost:SetShown(activeTab == "gear")
 
@@ -1879,6 +2046,9 @@ local function Build(parent)
 end
 
 local function OnShow()
+    if scoreUI.infoFrame then
+        scoreUI.infoFrame:Hide()
+    end
     ApplyBackground()
     Relayout()
     RefreshModel()

@@ -11,7 +11,7 @@ local _, ns = ...
 ns.BiSScore = ns.BiSScore or {}
 local S = ns.BiSScore
 
-S.VERSION = 1
+S.VERSION = 2
 S.SCALE_MAX = 10000
 
 -- Slot-Definitionen in Charakterfenster-Reihenfolge
@@ -256,6 +256,12 @@ local STAT_KEY_MAP = {
     ITEM_MOD_ARMOR_SHORT                   = "armor",
     RESISTANCE0_NAME                       = "armor",
     ITEM_MOD_DAMAGE_PER_SECOND_SHORT       = "dps",
+    ITEM_MOD_SHADOW_DAMAGE_SHORT           = "sp",
+    ITEM_MOD_FIRE_DAMAGE_SHORT             = "sp",
+    ITEM_MOD_FROST_DAMAGE_SHORT            = "sp",
+    ITEM_MOD_ARCANE_DAMAGE_SHORT           = "sp",
+    ITEM_MOD_NATURE_DAMAGE_SHORT           = "sp",
+    ITEM_MOD_HOLY_DAMAGE_SHORT             = "sp",
 }
 
 local callbacks = {}
@@ -381,6 +387,12 @@ local function GetItemIlvlAndQual(id, link)
             invLoc = gInvLoc
         end
     end
+    if not name and type(link) == "string" then
+        local parsedName = link:match("%[(.-)%]")
+        if parsedName and parsedName ~= "" then
+            name = parsedName
+        end
+    end
     local twoHand = (invLoc == "INVTYPE_2HWEAPON") or (meta and meta.twoHand and true or false)
     return ilvl, qual, twoHand, name
 end
@@ -443,13 +455,60 @@ local function FindInList(list, itemId)
     return nil
 end
 
-local function FallbackRatio(eqIlvl, eqQual, refIlvl, refQual)
-    local eIlvl = eqIlvl > 0 and eqIlvl or 45
-    local rIlvl = refIlvl > 0 and refIlvl or 60
-    local qBonusEq = (eqQual >= 4 and 4) or (eqQual == 3 and 2) or (eqQual == 2 and 0) or -4
-    local qBonusRef = (refQual >= 4 and 4) or (refQual == 3 and 2) or (refQual == 2 and 0) or -4
-    local raw = (eIlvl + qBonusEq) / math.max(20, rIlvl + qBonusRef)
-    return Clamp(raw * 0.85, 0.15, 0.88)
+local MIN_SLOT_EP = {
+    preraid = {
+        head = 95, neck = 60, shoulders = 75, back = 55, chest = 105, wrists = 50,
+        hands = 75, waist = 70, legs = 100, feet = 75, finger1 = 55, finger2 = 55,
+        trinket1 = 60, trinket2 = 60, mainhand = 140, offhand = 65, ranged = 55,
+    },
+    p1 = {
+        head = 115, neck = 72, shoulders = 90, back = 68, chest = 125, wrists = 62,
+        hands = 90, waist = 85, legs = 120, feet = 90, finger1 = 68, finger2 = 68,
+        trinket1 = 75, trinket2 = 75, mainhand = 170, offhand = 80, ranged = 65,
+    },
+}
+
+local function GetMinSlotEP(classToken, phaseKey, slotKey)
+    local tbl = MIN_SLOT_EP[phaseKey] or MIN_SLOT_EP.preraid
+    if classToken == "HUNTER" then
+        if slotKey == "ranged" then
+            return (phaseKey == "p1") and 170 or 140
+        elseif slotKey == "mainhand" then
+            return (phaseKey == "p1") and 110 or 90
+        end
+    end
+    return tbl[slotKey] or 55
+end
+
+local function ComputeSlotBisEP(bisChoices, classToken, specKey, phaseKey, slotKey, weights)
+    local ep1 = 0
+    local maxAltEP = 0
+    if type(bisChoices) == "table" then
+        for idx, entry in ipairs(bisChoices) do
+            if entry and entry.id then
+                local st = GetItemStatsMerged(entry.id, nil, true)
+                local ep = ScoreStats(st, weights, classToken, specKey, slotKey)
+                if idx == 1 then
+                    ep1 = ep
+                elseif ep > maxAltEP then
+                    maxAltEP = ep
+                end
+            end
+        end
+    end
+    local bisEP = (maxAltEP > ep1) and (maxAltEP * 1.05) or ep1
+    local minEP = GetMinSlotEP(classToken, phaseKey, slotKey)
+    if bisEP < minEP then
+        bisEP = minEP
+    end
+    return bisEP
+end
+
+local function FallbackRatio(eqIlvl, eqQual, phaseKey)
+    local refIlvl = (phaseKey == "p1") and 66 or 60
+    local qFactor = (eqQual >= 4 and 0.65) or (eqQual == 3 and 0.55) or (eqQual == 2 and 0.42) or 0.25
+    local ilvlFactor = Clamp((eqIlvl > 0 and eqIlvl or 40) / refIlvl, 0.25, 1.05)
+    return Clamp(qFactor * ilvlFactor, 0.15, 0.68)
 end
 
 local function ReadPlayerEquipment()
@@ -478,6 +537,12 @@ local function ReadPlayerEquipment()
             end
             if id then
                 local ilvl, qual, twoHand, name = GetItemIlvlAndQual(id, link)
+                if qual <= 0 and type(GetInventoryItemQuality) == "function" then
+                    local okQ, resQ = pcall(GetInventoryItemQuality, "player", slotId)
+                    if okQ and tonumber(resQ) then
+                        qual = tonumber(resQ)
+                    end
+                end
                 eq[def.key] = {
                     id = id,
                     link = link,
@@ -518,54 +583,53 @@ local function ParseEnchantId(link)
     return tonumber(link:match("item:%d+:(%d+)")) or 0
 end
 
-local function EvaluateSingleSlot(eqItem, bisChoices, higherChoices, classToken, specKey, slotKey, weights)
+local function EvaluateSingleSlot(eqItem, bisChoices, higherChoices, classToken, specKey, phaseKey, slotKey, weights)
     if not eqItem or not eqItem.id then
-        return 0.0, "empty", 0, 0
+        return 0.0, "empty", 0, ComputeSlotBisEP(bisChoices, classToken, specKey, phaseKey, slotKey, weights)
     end
     local eqId = eqItem.id
     local bisIdx = FindInList(bisChoices, eqId)
     local refItem = bisChoices and bisChoices[1] or nil
     local refId = refItem and refItem.id or nil
-    local refIlvl, refQual = 0, 0
-    local refStats, refVal = nil, 0
+    local refIlvl = 0
     if refId then
-        refIlvl, refQual = GetItemIlvlAndQual(refId, nil)
-        refStats = GetItemStatsMerged(refId, nil, true)
-        refVal = ScoreStats(refStats, weights, classToken, specKey, slotKey)
+        refIlvl = GetItemIlvlAndQual(refId, nil)
     end
 
+    local bisEP = ComputeSlotBisEP(bisChoices, classToken, specKey, phaseKey, slotKey, weights)
     local eqStats = GetItemStatsMerged(eqId, eqItem.link, true)
     local eqVal = ScoreStats(eqStats, weights, classToken, specKey, slotKey)
 
     if bisIdx == 1 then
-        return 1.0, "bis1", eqVal, refVal
+        return 1.0, "bis1", eqVal, bisEP
     end
     if higherChoices and FindInList(higherChoices, eqId) then
-        return 1.0, "bisHigher", eqVal, refVal
+        return 1.0, "bisHigher", eqVal, bisEP
     end
     if bisIdx and bisIdx >= 2 then
-        local floorVal = (bisIdx == 2) and 0.94 or 0.91
+        local floorVal = (bisIdx == 2) and 0.90 or 0.85
         local ratio = floorVal
-        if refVal >= 12 and eqVal > 0 then
-            local sr = eqVal / refVal
+        if bisEP > 0 and eqVal > 0 then
+            local sr = eqVal / bisEP
             if sr > ratio then
                 ratio = math.min(0.98, sr)
             end
         end
-        return ratio, "bisAlt", eqVal, refVal
+        return ratio, "bisAlt", eqVal, bisEP
     end
 
-    if refVal >= 12 and (eqVal > 0 or HasAnyStat(eqStats)) then
-        local sr = eqVal / refVal
+    if bisEP > 0 and (eqVal > 0 or HasAnyStat(eqStats)) then
+        local sr = eqVal / bisEP
+        local refIlvlFloor = (phaseKey == "p1") and 66 or 60
         local cap = 0.95
-        if eqVal > refVal and (eqItem.ilvl or 0) > refIlvl then
+        if eqVal > bisEP and (eqItem.ilvl or 0) > math.max(refIlvl, refIlvlFloor) then
             cap = 0.98
         end
-        return Clamp(sr, 0.0, cap), "stat", eqVal, refVal
+        return Clamp(sr, 0.0, cap), "stat", eqVal, bisEP
     end
 
-    local fb = FallbackRatio(eqItem.ilvl or 0, eqItem.qual or 0, refIlvl, refQual)
-    return fb, "fallback", eqVal, refVal
+    local fb = FallbackRatio(eqItem.ilvl or 0, eqItem.qual or 0, phaseKey)
+    return fb, "fallback", 0, bisEP
 end
 
 local function EvaluatePair(eq, key1, key2, classToken, specKey, phaseKey, weights)
@@ -586,11 +650,11 @@ local function EvaluatePair(eq, key1, key2, classToken, specKey, phaseKey, weigh
     local r2a, m2a, ev2a, rv2a = 0, "empty", 0, 0
     local sumA = 0
     if choices1 then
-        r1a, m1a, ev1a, rv1a = EvaluateSingleSlot(e1, choices1, higher1, classToken, specKey, key1, weights)
+        r1a, m1a, ev1a, rv1a = EvaluateSingleSlot(e1, choices1, higher1, classToken, specKey, phaseKey, key1, weights)
         sumA = sumA + r1a * w1
     end
     if choices2 then
-        r2a, m2a, ev2a, rv2a = EvaluateSingleSlot(e2, choices2, higher2, classToken, specKey, key2, weights)
+        r2a, m2a, ev2a, rv2a = EvaluateSingleSlot(e2, choices2, higher2, classToken, specKey, phaseKey, key2, weights)
         sumA = sumA + r2a * w2
     end
 
@@ -599,11 +663,11 @@ local function EvaluatePair(eq, key1, key2, classToken, specKey, phaseKey, weigh
     local r2b, m2b, ev2b, rv2b = 0, "empty", 0, 0
     local sumB = 0
     if choices1 then
-        r1b, m1b, ev1b, rv1b = EvaluateSingleSlot(e2, choices1, higher1, classToken, specKey, key1, weights)
+        r1b, m1b, ev1b, rv1b = EvaluateSingleSlot(e2, choices1, higher1, classToken, specKey, phaseKey, key1, weights)
         sumB = sumB + r1b * w1
     end
     if choices2 then
-        r2b, m2b, ev2b, rv2b = EvaluateSingleSlot(e1, choices2, higher2, classToken, specKey, key2, weights)
+        r2b, m2b, ev2b, rv2b = EvaluateSingleSlot(e1, choices2, higher2, classToken, specKey, phaseKey, key2, weights)
         sumB = sumB + r2b * w2
     end
 
@@ -655,22 +719,20 @@ local function EvaluateWeapons(eq, classToken, specKey, phaseKey, weights)
         local bisMHId = mhChoices[1] and mhChoices[1].id or nil
         local _, _, bisMHIs2H = GetItemIlvlAndQual(bisMHId, nil)
         if bisMHIs2H or not ohChoices then
-            local r, m, ev, rv = EvaluateSingleSlot(eqMH, mhChoices, mhHigher, classToken, specKey, "mainhand", weights)
+            local r, m, ev, rv = EvaluateSingleSlot(eqMH, mhChoices, mhHigher, classToken, specKey, phaseKey, "mainhand", weights)
             return {
                 ratio = r, match = m, weight = combinedW, eqVal = ev, refVal = rv,
                 bisId = bisMHId, eqItem = eqMH,
             }, { handledBy2H = true }, true
         end
-        -- BiS ist 1H+OH, Spieler trägt 2H: exakter Match oder kombinierter Stat-Vergleich
+        -- BiS ist 1H+OH, Spieler trägt 2H: exakter Match oder kombinierter EP-Vergleich
         local bisIdx = FindInList(mhChoices, eqMH.id)
         local eqStats = GetItemStatsMerged(eqMH.id, eqMH.link, true)
         local eqVal = ScoreStats(eqStats, weights, classToken, specKey, "mainhand")
-        local refMHStats = GetItemStatsMerged(bisMHId, nil, true)
-        local bisOHId = ohChoices[1] and ohChoices[1].id or nil
-        local refOHStats = GetItemStatsMerged(bisOHId, nil, true)
-        local refVal = ScoreStats(refMHStats, weights, classToken, specKey, "mainhand")
-            + ScoreStats(refOHStats, weights, classToken, specKey, "offhand")
-        local refIlvl, refQual = GetItemIlvlAndQual(bisMHId, nil)
+        local bisEP = ComputeSlotBisEP(mhChoices, classToken, specKey, phaseKey, "mainhand", weights)
+            + ComputeSlotBisEP(ohChoices, classToken, specKey, phaseKey, "offhand", weights)
+        local refIlvl = GetItemIlvlAndQual(bisMHId, nil)
+        local refIlvlFloor = (phaseKey == "p1") and 66 or 60
 
         local ratio, match
         if bisIdx == 1 then
@@ -678,16 +740,17 @@ local function EvaluateWeapons(eq, classToken, specKey, phaseKey, weights)
         elseif mhHigher and FindInList(mhHigher, eqMH.id) then
             ratio, match = 1.0, "bisHigher"
         elseif bisIdx and bisIdx >= 2 then
-            ratio = (bisIdx == 2) and 0.94 or 0.91
+            local floorVal = (bisIdx == 2) and 0.90 or 0.85
+            ratio = (bisEP > 0 and eqVal > 0) and math.min(0.98, math.max(floorVal, eqVal / bisEP)) or floorVal
             match = "bisAlt"
-        elseif refVal >= 12 and (eqVal > 0 or HasAnyStat(eqStats)) then
-            local cap = (eqVal > refVal and (eqMH.ilvl or 0) > refIlvl) and 0.98 or 0.95
-            ratio, match = Clamp(eqVal / refVal, 0.0, cap), "stat"
+        elseif bisEP > 0 and (eqVal > 0 or HasAnyStat(eqStats)) then
+            local cap = (eqVal > bisEP and (eqMH.ilvl or 0) > math.max(refIlvl, refIlvlFloor)) and 0.98 or 0.95
+            ratio, match = Clamp(eqVal / bisEP, 0.0, cap), "stat"
         else
-            ratio, match = FallbackRatio(eqMH.ilvl or 0, eqMH.qual or 0, refIlvl, refQual), "fallback"
+            ratio, match = FallbackRatio(eqMH.ilvl or 0, eqMH.qual or 0, phaseKey), "fallback"
         end
         return {
-            ratio = ratio, match = match, weight = combinedW, eqVal = eqVal, refVal = refVal,
+            ratio = ratio, match = match, weight = combinedW, eqVal = eqVal, refVal = bisEP,
             bisId = bisMHId, eqItem = eqMH,
         }, { handledBy2H = true }, true
     end
@@ -701,18 +764,18 @@ local function EvaluateWeapons(eq, classToken, specKey, phaseKey, weights)
             local eqStatsOH = GetItemStatsMerged(eqOH.id, eqOH.link, true)
             local eqVal = ScoreStats(eqStatsMH, weights, classToken, specKey, "mainhand")
                 + ScoreStats(eqStatsOH, weights, classToken, specKey, "offhand")
-            local refStats = GetItemStatsMerged(bisMHId, nil, true)
-            local refVal = ScoreStats(refStats, weights, classToken, specKey, "mainhand")
-            local refIlvl, refQual = GetItemIlvlAndQual(bisMHId, nil)
+            local bisEP = ComputeSlotBisEP(mhChoices, classToken, specKey, phaseKey, "mainhand", weights)
+            local refIlvl = GetItemIlvlAndQual(bisMHId, nil)
+            local refIlvlFloor = (phaseKey == "p1") and 66 or 60
             local ratio, match
-            if refVal >= 12 and (eqVal > 0 or HasAnyStat(AddStats(eqStatsMH, eqStatsOH))) then
-                local cap = (eqVal > refVal and math.max(eqMH.ilvl or 0, eqOH.ilvl or 0) > refIlvl) and 0.98 or 0.95
-                ratio, match = Clamp(eqVal / refVal, 0.0, cap), "stat"
+            if bisEP > 0 and (eqVal > 0 or HasAnyStat(AddStats(eqStatsMH, eqStatsOH))) then
+                local cap = (eqVal > bisEP and math.max(eqMH.ilvl or 0, eqOH.ilvl or 0) > math.max(refIlvl, refIlvlFloor)) and 0.98 or 0.95
+                ratio, match = Clamp(eqVal / bisEP, 0.0, cap), "stat"
             else
-                ratio, match = FallbackRatio(math.max(eqMH.ilvl or 0, eqOH.ilvl or 0), math.max(eqMH.qual or 0, eqOH.qual or 0), refIlvl, refQual), "fallback"
+                ratio, match = FallbackRatio(math.max(eqMH.ilvl or 0, eqOH.ilvl or 0), math.max(eqMH.qual or 0, eqOH.qual or 0), phaseKey), "fallback"
             end
             return {
-                ratio = ratio, match = match, weight = wMain, eqVal = eqVal, refVal = refVal,
+                ratio = ratio, match = match, weight = wMain, eqVal = eqVal, refVal = bisEP,
                 bisId = bisMHId, eqItem = eqMH,
             }, { handledBy2H = true }, false
         end
@@ -721,14 +784,14 @@ local function EvaluateWeapons(eq, classToken, specKey, phaseKey, weights)
     -- Normalfall: MH und OH getrennt bewerten
     local resMH, resOH = nil, nil
     if mhChoices then
-        local r, m, ev, rv = EvaluateSingleSlot(eqMH, mhChoices, mhHigher, classToken, specKey, "mainhand", weights)
+        local r, m, ev, rv = EvaluateSingleSlot(eqMH, mhChoices, mhHigher, classToken, specKey, phaseKey, "mainhand", weights)
         resMH = {
             ratio = r, match = m, weight = wMain, eqVal = ev, refVal = rv,
             bisId = mhChoices[1] and mhChoices[1].id, eqItem = eqMH,
         }
     end
     if ohChoices then
-        local r, m, ev, rv = EvaluateSingleSlot(eqOH, ohChoices, ohHigher, classToken, specKey, "offhand", weights)
+        local r, m, ev, rv = EvaluateSingleSlot(eqOH, ohChoices, ohHigher, classToken, specKey, phaseKey, "offhand", weights)
         resOH = {
             ratio = r, match = m, weight = wOff, eqVal = ev, refVal = rv,
             bisId = ohChoices[1] and ohChoices[1].id, eqItem = eqOH,
@@ -810,7 +873,7 @@ function S:Compute(classToken, specKey, phaseKey, equipmentOverride)
             local choices = GetGearChoices(classToken, specKey, phaseKey, def.key)
             if choices then
                 local higher = (phaseKey == "preraid") and GetGearChoices(classToken, specKey, "p1", def.key) or nil
-                local r, m, ev, rv = EvaluateSingleSlot(eq[def.key], choices, higher, classToken, specKey, def.key, weights)
+                local r, m, ev, rv = EvaluateSingleSlot(eq[def.key], choices, higher, classToken, specKey, phaseKey, def.key, weights)
                 slots[def.key] = {
                     ratio = r, match = m, weight = GetSlotWeight(classToken, def.key),
                     eqVal = ev, refVal = rv, bisId = choices[1] and choices[1].id, eqItem = eq[def.key],
@@ -855,6 +918,8 @@ function S:Compute(classToken, specKey, phaseKey, equipmentOverride)
                 sr.slotScore = slotScore
                 sr.gain = gain
                 sr.enchanted = enchantsBySlot[def.key]
+                sr.eqEP = math.floor((sr.eqVal or 0) + 0.5)
+                sr.bisEP = math.floor((sr.refVal or 0) + 0.5)
                 if (sr.ratio or 0) < 1.0 and gain > 0 then
                     local bisMeta = ItemMeta(sr.bisId)
                     upgrades[#upgrades + 1] = {
@@ -1287,8 +1352,14 @@ local function HandleGS(parts)
         return
     end
     local prev = store[name]
-    if type(prev) == "table" and updatedAt <= (tonumber(prev.updatedAt) or 0) then
-        return
+    if type(prev) == "table" then
+        local prevVer = tonumber(prev.version) or 0
+        if version < prevVer then
+            return
+        end
+        if version == prevVer and updatedAt <= (tonumber(prev.updatedAt) or 0) then
+            return
+        end
     end
     store[name] = {
         version = version,

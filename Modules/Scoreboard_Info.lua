@@ -57,10 +57,14 @@ local function BuildBlocks(sub)
 
     if sub == "gearscore" then
         Head("GearScore (BiS-Readiness-Score)")
-        Text("Bewertet die angelegte Ausrüstung jedes Charakters auf einer Skala von 0 bis 10.000 (entspricht 0,00 % bis 100,00 %) relativ zur jeweiligen BiS-Liste für Pre-Raid und Phase 1.")
-        Head("Berechnung")
-        Text("Direkte BiS-Treffer zählen 10.000 Punkte (Phase-1-Items im Pre-Raid ebenfalls 10.000), hinterlegte Alternativen mindestens 9.400 bzw. 9.100. Andere Gegenstände werden über skillungsbezogene Stat-Gewichte (mit Item-Level-/Qualitäts-Fallback für reine Proc-Gegenstände) im Verhältnis zum BiS-Slot bewertet.")
-        Text("Ring- und Schmuck-Paare werden automatisch optimal zugeordnet; Zweihandwaffen werden gegenüber Einhand + Nebenhand fair zusammengefasst. Verzauberungen werden getrennt ausgewiesen (Anzahl verzauberter Slots aus der BiS-Verzauberungsliste).")
+        Text("Bewertet die angelegte Ausrüstung jedes Charakters auf einer Skala von 0 bis 10.000 (entspricht 0,00 % bis 100,00 %) relativ zur aktuell höchsten freigeschalteten Raid-Phase: Phase 1 (T1).")
+        Head("Bedeutung: Phase 1 (T1) vs. Pre-Raid")
+        Text("Im Scoreboard zählt stets nur die aktuell höchste freigeschaltete Raid-Phase – derzeit Phase 1 (T1) (Geschmolzener Kern, Onyxia & aktuelle Phase-1-Items), da sie für aktive Raid-Gruppen den einheitlichen Maßstab bildet.")
+        Text("Die Vergleichsstufe Pre-Raid (T0/T0.5, 5er-Dungeons, Quests, Handwerk & Ruf) dient als Einstiegs-Checkliste für Twinks und Nachzügler und bleibt im Menü Best in Slot → Gear separat auswählbar.")
+        Head("Berechnung (Lineares EP-Anteilsmodell)")
+        Text("Jedes Item erhält einen skillungsbezogenen Nutzwert in Effektiven Punkten (EP) aus seinen Stats. Der Slot-Anteil ergibt sich linear als angelegte EP ÷ BiS-EP (z. B. 70 EP von 100 EP = 70 %). Die genaue Rechnung steht im Slot-Tooltip unter Best in Slot.")
+        Text("Direkte BiS-Treffer zählen 100 % (Alternativen mindestens 90 % bzw. 85 %). Ist BiS #1 ein Effekt-Item mit wenigen Basis-Stats, richtet sich das BiS-EP nach der stärksten hinterlegten Alternative (+5 %) bzw. einem Stufe-60-Mindestbudget. Getragene Items ganz ohne direkte Stats erhalten einen konservativen Effekt-Schätzwert (max. 68 %).")
+        Text("Ring- und Schmuck-Paare werden automatisch optimal zugeordnet; Zweihandwaffen werden gegenüber Einhand + Nebenhand fair zusammengefasst. Verzauberungen werden getrennt ausgewiesen.")
         Head("Wertung & Abgleich")
         Text("Jeder Charakter wird für sich erfasst. Die Addons gleichen den aktuellen GearScore bei Ausrüstungs- oder Skillungswechsel sowie nach dem Login automatisch über den Gildenkanal ab (nur Gildenmitglieder mit aktuellem Aeternum-Addon).")
         return blocks
