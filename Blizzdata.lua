@@ -2,7 +2,7 @@
 local _, ns = ...
 
 ns.BlizzData = {
-    generatedAt = 1797936945,
+    generatedAt = 1798034213,
     raids = {
         {
             id = 62035,
@@ -122,10 +122,12 @@ ns.BlizzData = {
                 {
                     id = 230804,
                     name = "Brunnen des Kummers",
-                    totalKills = 18,
+                    totalKills = 27,
                     players = {
+                        { name = "Arctross Warbringer", class = "WARRIOR", kills = 1 },
                         { name = "Atem War", class = "WARRIOR", kills = 1 },
                         { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
+                        { name = "Bsabs Mellow", class = "PALADIN", kills = 1 },
                         { name = "Don Calli", class = "MAGE", kills = 1 },
                         { name = "Fandros Reppus", class = "PALADIN", kills = 1 },
                         { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
@@ -133,12 +135,19 @@ ns.BlizzData = {
                         { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
+                        { name = "Hunde Friedhof", class = "SHAMAN", kills = 1 },
+                        { name = "Jogi Thunderstorm", class = "SHAMAN", kills = 1 },
                         { name = "Kaevra Stormhammer", class = "PALADIN", kills = 1 },
+                        { name = "Lamon Pala", class = "PALADIN", kills = 1 },
                         { name = "Mage Fisto", class = "MAGE", kills = 1 },
+                        { name = "Maple Arukuyosai", class = "PALADIN", kills = 1 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
+                        { name = "Patt Forever", class = "DRUID", kills = 1 },
                         { name = "Paula Sophie", class = "MAGE", kills = 1 },
+                        { name = "Rotz Naase", class = "ROGUE", kills = 1 },
                         { name = "Sacred Void", class = "PRIEST", kills = 1 },
                         { name = "Schockbert Mcfizzle", class = "SHAMAN", kills = 1 },
+                        { name = "Tako Hunters", class = "HUNTER", kills = 1 },
                         { name = "Volans Mcwrynn", class = "ROGUE", kills = 1 },
                         { name = "Wilde Wilmaballern", class = "WARRIOR", kills = 1 },
                         { name = "Zosch Gdq", class = "HUNTER", kills = 1 },
@@ -226,7 +235,7 @@ ns.BlizzData = {
                 {
                     id = 230812,
                     name = "Bandalar",
-                    totalKills = 22,
+                    totalKills = 24,
                     players = {
                         { name = "Bouncy Burst", class = "WARLOCK", kills = 2 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 2 },
@@ -237,7 +246,9 @@ ns.BlizzData = {
                         { name = "Brokkoli Suppe", class = "WARRIOR", kills = 1 },
                         { name = "Crazyfoxx Reborn", class = "WARRIOR", kills = 1 },
                         { name = "Error Seven", class = "HUNTER", kills = 1 },
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Kaevra Stormhammer", class = "PALADIN", kills = 1 },
                         { name = "Paula Sophie", class = "MAGE", kills = 1 },
@@ -249,7 +260,7 @@ ns.BlizzData = {
                 {
                     id = 230813,
                     name = "Urtum des Verfalls",
-                    totalKills = 20,
+                    totalKills = 22,
                     players = {
                         { name = "Bouncy Burst", class = "WARLOCK", kills = 2 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 2 },
@@ -259,7 +270,9 @@ ns.BlizzData = {
                         { name = "Zosch Gdq", class = "HUNTER", kills = 2 },
                         { name = "Crazyfoxx Reborn", class = "WARRIOR", kills = 1 },
                         { name = "Error Seven", class = "HUNTER", kills = 1 },
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Kaevra Stormhammer", class = "PALADIN", kills = 1 },
                         { name = "Schockbert Mcfizzle", class = "SHAMAN", kills = 1 },
@@ -270,13 +283,15 @@ ns.BlizzData = {
                 {
                     id = 230814,
                     name = "Zeitverlorenes Bataillon",
-                    totalKills = 11,
+                    totalKills = 13,
                     players = {
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 2 },
                         { name = "Zosch Gdq", class = "HUNTER", kills = 2 },
                         { name = "Crazyfoxx Reborn", class = "WARRIOR", kills = 1 },
                         { name = "Error Seven", class = "HUNTER", kills = 1 },
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
                         { name = "Sacred Void", class = "PRIEST", kills = 1 },
@@ -286,12 +301,14 @@ ns.BlizzData = {
                 {
                     id = 230815,
                     name = "Sylvestris Dusksong",
-                    totalKills = 10,
+                    totalKills = 12,
                     players = {
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 2 },
                         { name = "Crazyfoxx Reborn", class = "WARRIOR", kills = 1 },
                         { name = "Error Seven", class = "HUNTER", kills = 1 },
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
                         { name = "Sacred Void", class = "PRIEST", kills = 1 },
@@ -302,13 +319,15 @@ ns.BlizzData = {
                 {
                     id = 230816,
                     name = "Alter Finsterlauerer",
-                    totalKills = 15,
+                    totalKills = 17,
                     players = {
                         { name = "Bouncy Burst", class = "WARLOCK", kills = 2 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 2 },
                         { name = "Sacred Void", class = "PRIEST", kills = 2 },
                         { name = "Wilde Wilmaballern", class = "WARRIOR", kills = 2 },
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Kaevra Stormhammer", class = "PALADIN", kills = 1 },
@@ -320,10 +339,12 @@ ns.BlizzData = {
                 {
                     id = 230817,
                     name = "Gharalis der Abgründige",
-                    totalKills = 8,
+                    totalKills = 10,
                     players = {
                         { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
@@ -335,9 +356,11 @@ ns.BlizzData = {
                 {
                     id = 230818,
                     name = "Kathris die Verwunschene",
-                    totalKills = 6,
+                    totalKills = 8,
                     players = {
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
@@ -348,11 +371,13 @@ ns.BlizzData = {
                 {
                     id = 230819,
                     name = "Anara Chillwind",
-                    totalKills = 8,
+                    totalKills = 10,
                     players = {
                         { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
                         { name = "Crazyfoxx Reborn", class = "WARRIOR", kills = 1 },
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
@@ -363,9 +388,11 @@ ns.BlizzData = {
                 {
                     id = 230820,
                     name = "Ältester Minderel",
-                    totalKills = 6,
+                    totalKills = 8,
                     players = {
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
@@ -376,14 +403,32 @@ ns.BlizzData = {
                 {
                     id = 230821,
                     name = "Fährtenleser Stillwind",
-                    totalKills = 6,
+                    totalKills = 8,
                     players = {
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1 },
+                        { name = "Gimhold Gimison", class = "WARRIOR", kills = 1 },
                         { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1 },
                         { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
                         { name = "Sacred Void", class = "PRIEST", kills = 1 },
                         { name = "Wilde Wilmaballern", class = "WARRIOR", kills = 1 },
+                    },
+                },
+                {
+                    id = 230822,
+                    name = "Rat der Dornen",
+                    totalKills = 1,
+                    players = {
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
+                    },
+                },
+                {
+                    id = 230823,
+                    name = "Nythus der Traumgebundene",
+                    totalKills = 1,
+                    players = {
+                        { name = "Faramir Dunedain", class = "PALADIN", kills = 1 },
                     },
                 },
             },
@@ -396,7 +441,7 @@ ns.BlizzData = {
                 {
                     id = 1098,
                     name = "Onyxia",
-                    totalKills = 37,
+                    totalKills = 41,
                     players = {
                         { name = "Belladona Black", class = "WARLOCK", kills = 2, lastKill = 1797617913 },
                         { name = "Bouncy Burst", class = "WARLOCK", kills = 2, lastKill = 1797881965 },
@@ -410,19 +455,23 @@ ns.BlizzData = {
                         { name = "Atem War", class = "WARRIOR", kills = 1, lastKill = 1797793022 },
                         { name = "Baldina Goddot", class = "WARLOCK", kills = 1, lastKill = 1797020625 },
                         { name = "Brokkoli Suppe", class = "WARRIOR", kills = 1, lastKill = 1797799175 },
+                        { name = "Bsabs Mellow", class = "PALADIN", kills = 1, lastKill = 1797985166 },
                         { name = "Crazyfoxx Reborn", class = "WARRIOR", kills = 1, lastKill = 1797454291 },
                         { name = "Don Calli", class = "MAGE", kills = 1, lastKill = 1797793022 },
+                        { name = "Draxon Oathforge", class = "PALADIN", kills = 1, lastKill = 1797968652 },
                         { name = "Error Seven", class = "HUNTER", kills = 1, lastKill = 1797716626 },
                         { name = "Fandros Reppus", class = "PALADIN", kills = 1, lastKill = 1797431500 },
                         { name = "Faramir Dunedain", class = "PALADIN", kills = 1, lastKill = 1797539235 },
                         { name = "Gimhold Eisenfaust", class = "MAGE", kills = 1, lastKill = 1797678572 },
                         { name = "Gimhold Gimison", class = "WARRIOR", kills = 1, lastKill = 1797678540 },
+                        { name = "Honda Hybrid", class = "PRIEST", kills = 1, lastKill = 1797968652 },
                         { name = "Horris Brightward", class = "PALADIN", kills = 1, lastKill = 1797724680 },
                         { name = "Jinex Bams", class = "DRUID", kills = 1, lastKill = 1797799175 },
                         { name = "Kaevra Stormhammer", class = "PALADIN", kills = 1, lastKill = 1797724680 },
                         { name = "Lamon Pala", class = "PALADIN", kills = 1, lastKill = 1797799175 },
                         { name = "Maple Arukuyosai", class = "PALADIN", kills = 1, lastKill = 1797799175 },
                         { name = "Naru Jin", class = "WARRIOR", kills = 1, lastKill = 1797618074 },
+                        { name = "Quazel Koma", class = "HUNTER", kills = 1, lastKill = 1797968652 },
                         { name = "Rotz Naase", class = "ROGUE", kills = 1, lastKill = 1797799175 },
                         { name = "Schockbert Mcfizzle", class = "SHAMAN", kills = 1, lastKill = 1797724680 },
                         { name = "Shariya Poison", class = "ROGUE", kills = 1, lastKill = 1797724680 },
