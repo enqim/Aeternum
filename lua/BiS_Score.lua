@@ -11,7 +11,7 @@ local _, ns = ...
 ns.BiSScore = ns.BiSScore or {}
 local S = ns.BiSScore
 
-S.VERSION = 2
+S.VERSION = 3
 S.SCALE_MAX = 10000
 
 -- Slot-Definitionen in Charakterfenster-Reihenfolge
@@ -262,6 +262,41 @@ local STAT_KEY_MAP = {
     ITEM_MOD_ARCANE_DAMAGE_SHORT           = "sp",
     ITEM_MOD_NATURE_DAMAGE_SHORT           = "sp",
     ITEM_MOD_HOLY_DAMAGE_SHORT             = "sp",
+    -- Langformen ohne _SHORT (moderne Retail/Forever-Engine)
+    ITEM_MOD_STRENGTH                      = "str",
+    ITEM_MOD_AGILITY                       = "agi",
+    ITEM_MOD_STAMINA                       = "sta",
+    ITEM_MOD_INTELLECT                     = "int",
+    ITEM_MOD_SPIRIT                        = "spi",
+    ITEM_MOD_ATTACK_POWER                  = "ap",
+    ITEM_MOD_RANGED_ATTACK_POWER           = "rap",
+    ITEM_MOD_FERAL_ATTACK_POWER            = "fap",
+    ITEM_MOD_SPELL_POWER                   = "sp",
+    ITEM_MOD_SPELL_DAMAGE_DONE             = "sp",
+    ITEM_MOD_SPELL_HEALING_DONE            = "heal",
+    ITEM_MOD_HIT_RATING                    = "hit",
+    ITEM_MOD_HIT_MELEE_RATING              = "hit",
+    ITEM_MOD_HIT_RANGED_RATING             = "hit",
+    ITEM_MOD_HIT_SPELL_RATING              = "spellHit",
+    ITEM_MOD_CRIT_RATING                   = "crit",
+    ITEM_MOD_CRIT_MELEE_RATING             = "crit",
+    ITEM_MOD_CRIT_RANGED_RATING            = "crit",
+    ITEM_MOD_CRIT_SPELL_RATING             = "spellCrit",
+    ITEM_MOD_HASTE_RATING                  = "haste",
+    ITEM_MOD_HASTE_MELEE_RATING            = "haste",
+    ITEM_MOD_HASTE_RANGED_RATING           = "haste",
+    ITEM_MOD_HASTE_SPELL_RATING            = "spellHaste",
+    ITEM_MOD_EXPERTISE_RATING              = "exp",
+    ITEM_MOD_ARMOR_PENETRATION_RATING      = "arp",
+    ITEM_MOD_DEFENSE_SKILL_RATING          = "def",
+    ITEM_MOD_DODGE_RATING                  = "dodge",
+    ITEM_MOD_PARRY_RATING                  = "parry",
+    ITEM_MOD_BLOCK_RATING                  = "block",
+    ITEM_MOD_BLOCK_VALUE                   = "bv",
+    ITEM_MOD_POWER_REGEN0                  = "mp5",
+    ITEM_MOD_MANA_REGENERATION             = "mp5",
+    ITEM_MOD_ARMOR                         = "armor",
+    ITEM_MOD_DAMAGE_PER_SECOND             = "dps",
 }
 
 local callbacks = {}
@@ -326,37 +361,252 @@ local function ItemMeta(id)
     return ns.BiSGearItems[id]
 end
 
-local function ReadLiveStats(linkOrId)
-    if not linkOrId or type(GetItemStats) ~= "function" then
+local function SafeGetItemInfo(item)
+    if not item then
         return nil
     end
-    local raw = {}
-    local ok, res = pcall(GetItemStats, linkOrId, raw)
-    if not ok then
+    local fn = (C_Item and type(C_Item.GetItemInfo) == "function" and C_Item.GetItemInfo)
+        or (type(GetItemInfo) == "function" and GetItemInfo)
+        or nil
+    if fn then
+        local ok, n1, n2, n3, n4, n5, n6, n7, n8, n9 = pcall(fn, item)
+        if ok and n1 ~= nil then
+            return n1, n2, n3, n4, n5, n6, n7, n8, n9
+        end
+    end
+    if C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then
+        local id = tonumber(item)
+        if not id and type(item) == "string" then
+            id = tonumber(item:match("item:(%d+)"))
+        end
+        if id then
+            pcall(C_Item.RequestLoadItemDataByID, id)
+        end
+    end
+    return nil
+end
+
+local function AddParsedStat(out, key, val)
+    local num = tonumber(val)
+    if key and num and num > 0 then
+        out[key] = (out[key] or 0) + num
+        return true
+    end
+    return false
+end
+
+local function ParseTooltipLine(text, out)
+    if type(text) ~= "string" or text == "" then
+        return false
+    end
+    if text:find("^%(%d+%)%s*Set:") or text:find("^Benutzen:") or text:find("^Trefferchance:") or text:find("^Verzaubert:") then
+        return false
+    end
+    local hitAny = false
+    local lower = text:lower()
+
+    -- Waffen-DPS: "(41,4 Schaden pro Sekunde)" oder "(41.4 Schaden pro Sekunde)"
+    local dpsStr = text:match("%((%d+[.,]?%d*)%s+Schaden pro Sekunde%)")
+    if dpsStr then
+        dpsStr = dpsStr:gsub(",", ".")
+        if AddParsedStat(out, "dps", tonumber(dpsStr)) then
+            hitAny = true
+        end
+    end
+
+    -- Rüstung: "109 Rüstung"
+    local armorVal = text:match("^(%d+)%s+Rüstung$") or text:match("^%+(%d+)%s+Rüstung$")
+    if armorVal and AddParsedStat(out, "armor", armorVal) then
+        hitAny = true
+    end
+
+    -- "Anlegen:"-Effekte (Classic / Forever)
+    if lower:find("^anlegen:") then
+        local spBoth = text:match("zugefügten Schaden und Heilung um bis zu (%d+)")
+        if spBoth and AddParsedStat(out, "sp", spBoth) then
+            hitAny = true
+        end
+        local healOnly = text:match("verursachte Heilung um bis zu (%d+)")
+        if healOnly and AddParsedStat(out, "heal", healOnly) then
+            hitAny = true
+        end
+        local spSchool = text:match("zugefügten Schaden um bis zu (%d+)")
+        if spSchool and not spBoth and AddParsedStat(out, "sp", spSchool) then
+            hitAny = true
+        end
+        local rap = text:match("Distanzangriffskraft um (%d+)") or text:match("%+(%d+)%s*Distanzangriffskraft")
+        if rap and AddParsedStat(out, "rap", rap) then
+            hitAny = true
+        end
+        local fap = (lower:find("katzengestalt") or lower:find("bärengestalt") or lower:find("tiergestalt"))
+            and text:match("Angriffskraft[^%d]*(%d+)") or nil
+        if fap and AddParsedStat(out, "fap", fap) then
+            hitAny = true
+        end
+        if not rap and not fap then
+            local ap = text:match("Angriffskraft um (%d+)") or text:match("%+(%d+)%s*Angriffskraft")
+            if ap and AddParsedStat(out, "ap", ap) then
+                hitAny = true
+            end
+        end
+        local sCritPct = text:match("kritischen Treffer durch Zauber[^%d]*(%d+)%%")
+        if sCritPct and AddParsedStat(out, "spellCrit", tonumber(sCritPct) * 14) then
+            hitAny = true
+        elseif not sCritPct then
+            local critPct = text:match("kritischen Treffer zu erzielen[^%d]*(%d+)%%")
+            if critPct and AddParsedStat(out, "crit", tonumber(critPct) * 14) then
+                hitAny = true
+            end
+        end
+        local sHitPct = text:match("Zaubern zu treffen[^%d]*(%d+)%%") or text:match("Trefferchance mit Zaubern[^%d]*(%d+)%%")
+        if sHitPct and AddParsedStat(out, "spellHit", tonumber(sHitPct) * 10) then
+            hitAny = true
+        else
+            local hitPct = text:match("zu treffen[^%d]*(%d+)%%") or text:match("Trefferchance[^%d]*(%d+)%%")
+            if hitPct and AddParsedStat(out, "hit", tonumber(hitPct) * 10) then
+                hitAny = true
+            end
+        end
+        local mp5 = text:match("alle 5 Sek%.%s*(%d+)%s*Mana")
+        if mp5 and AddParsedStat(out, "mp5", mp5) then
+            hitAny = true
+        end
+        local def = text:match("Verteidigung[^%d]*(%d+)")
+        if def and AddParsedStat(out, "def", math.floor(tonumber(def) * 1.5 + 0.5)) then
+            hitAny = true
+        end
+        local dodge = text:match("auszuweichen[^%d]*(%d+)%%")
+        if dodge and AddParsedStat(out, "dodge", tonumber(dodge) * 12) then
+            hitAny = true
+        end
+        local parry = text:match("parieren[^%d]*(%d+)%%")
+        if parry and AddParsedStat(out, "parry", tonumber(parry) * 15) then
+            hitAny = true
+        end
+        local block = text:match("Schild zu blocken[^%d]*(%d+)%%")
+        if block and AddParsedStat(out, "block", tonumber(block) * 5) then
+            hitAny = true
+        end
+        local bv = text:match("Blockwert[^%d]*(%d+)")
+        if bv and AddParsedStat(out, "bv", bv) then
+            hitAny = true
+        end
+        return hitAny
+    end
+
+    -- Basis- & Rating-Zeilen: "+18 Stärke", "+20 Trefferwert", usw.
+    local plusVal, rest = text:match("^%+(%d+)%s+(.+)$")
+    if plusVal and rest then
+        local r = rest:lower()
+        if r:find("^stärke") then return AddParsedStat(out, "str", plusVal)
+        elseif r:find("^beweglichkeit") then return AddParsedStat(out, "agi", plusVal)
+        elseif r:find("^ausdauer") then return AddParsedStat(out, "sta", plusVal)
+        elseif r:find("^intelligenz") then return AddParsedStat(out, "int", plusVal)
+        elseif r:find("^willenskraft") then return AddParsedStat(out, "spi", plusVal)
+        elseif r:find("distanzangriffskraft") then return AddParsedStat(out, "rap", plusVal)
+        elseif r:find("angriffskraft") then return AddParsedStat(out, "ap", plusVal)
+        elseif r:find("zaubermacht") or r:find("schadenszauber") then return AddParsedStat(out, "sp", plusVal)
+        elseif r:find("heilzauber") then return AddParsedStat(out, "heal", plusVal)
+        elseif r:find("kritischer zaubertrefferwert") then return AddParsedStat(out, "spellCrit", plusVal)
+        elseif r:find("kritischer trefferwert") then return AddParsedStat(out, "crit", plusVal)
+        elseif r:find("zaubertrefferwert") then return AddParsedStat(out, "spellHit", plusVal)
+        elseif r:find("trefferwert") then return AddParsedStat(out, "hit", plusVal)
+        elseif r:find("zaubertempowert") then return AddParsedStat(out, "spellHaste", plusVal)
+        elseif r:find("tempowert") then return AddParsedStat(out, "haste", plusVal)
+        elseif r:find("waffenkundewert") then return AddParsedStat(out, "exp", plusVal)
+        elseif r:find("rüstungsdurchschlag") then return AddParsedStat(out, "arp", plusVal)
+        elseif r:find("verteidigungswert") then return AddParsedStat(out, "def", plusVal)
+        elseif r:find("ausweichwert") then return AddParsedStat(out, "dodge", plusVal)
+        elseif r:find("parierwert") then return AddParsedStat(out, "parry", plusVal)
+        elseif r:find("blockwert") then return AddParsedStat(out, "bv", plusVal)
+        elseif r:find("blockwertung") then return AddParsedStat(out, "block", plusVal)
+        end
+    end
+    return hitAny
+end
+
+local function ReadTooltipSlotStats(slotId)
+    if not slotId or not C_TooltipInfo or type(C_TooltipInfo.GetInventoryItem) ~= "function" then
         return nil
     end
-    local tbl = type(res) == "table" and res or raw
-    if not next(tbl) then
+    local ok, data = pcall(C_TooltipInfo.GetInventoryItem, "player", slotId)
+    if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then
         return nil
     end
     local out = {}
     local hasAny = false
-    for k, v in pairs(tbl) do
-        local canonical = STAT_KEY_MAP[k]
-        local num = tonumber(v)
-        if canonical and num and num > 0 then
-            out[canonical] = (out[canonical] or 0) + num
-            hasAny = true
+    local isSecret = type(_G.issecretvalue) == "function" and _G.issecretvalue or nil
+    for _, line in ipairs(data.lines) do
+        local left = type(line) == "table" and line.leftText or nil
+        if type(left) == "string" and (not isSecret or not isSecret(left)) then
+            -- Farbcodes entfernen
+            local clean = left:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            clean = clean:match("^%s*(.-)%s*$") or ""
+            if ParseTooltipLine(clean, out) then
+                hasAny = true
+            end
         end
     end
     return hasAny and out or nil
 end
 
-local function GetItemStatsMerged(id, link, preferLive)
+local function ReadLiveStats(linkOrId, slotId)
+    local tbl = nil
+    if linkOrId then
+        if C_Item and type(C_Item.GetItemStats) == "function" then
+            local ok, res = pcall(C_Item.GetItemStats, linkOrId)
+            if ok and type(res) == "table" and next(res) then
+                tbl = res
+            else
+                local raw = {}
+                local ok2, res2 = pcall(C_Item.GetItemStats, linkOrId, raw)
+                if ok2 then
+                    local t2 = type(res2) == "table" and res2 or raw
+                    if next(t2) then
+                        tbl = t2
+                    end
+                end
+            end
+        end
+        if not tbl and type(GetItemStats) == "function" then
+            local raw = {}
+            local ok, res = pcall(GetItemStats, linkOrId, raw)
+            if ok then
+                local t = type(res) == "table" and res or raw
+                if next(t) then
+                    tbl = t
+                end
+            end
+        end
+    end
+
+    if tbl then
+        local out = {}
+        local hasAny = false
+        for k, v in pairs(tbl) do
+            local canonical = STAT_KEY_MAP[k]
+            local num = tonumber(v)
+            if canonical and num and num > 0 then
+                out[canonical] = (out[canonical] or 0) + num
+                hasAny = true
+            end
+        end
+        if hasAny then
+            return out
+        end
+    end
+
+    if slotId then
+        return ReadTooltipSlotStats(slotId)
+    end
+    return nil
+end
+
+local function GetItemStatsMerged(id, link, preferLive, slotId)
     local meta = ItemMeta(id)
     local metaStats = (meta and type(meta.stats) == "table" and next(meta.stats)) and meta.stats or nil
     if preferLive then
-        local live = ReadLiveStats(link or (id and ("item:" .. tostring(id))))
+        local live = ReadLiveStats(link or (id and ("item:" .. tostring(id))), slotId)
         if live then
             return live
         end
@@ -365,7 +615,7 @@ local function GetItemStatsMerged(id, link, preferLive)
     if metaStats then
         return metaStats
     end
-    return ReadLiveStats(link or (id and ("item:" .. tostring(id))))
+    return ReadLiveStats(link or (id and ("item:" .. tostring(id))), slotId)
 end
 
 local function GetItemIlvlAndQual(id, link)
@@ -374,9 +624,9 @@ local function GetItemIlvlAndQual(id, link)
     local qual = meta and tonumber(meta.qual) or 0
     local invLoc = nil
     local name = meta and meta.nameDE or nil
-    if (ilvl <= 0 or qual <= 0 or not invLoc or not name) and type(GetItemInfo) == "function" and (link or id) then
-        local ok, gName, _, gQual, gIlvl, _, _, _, _, gInvLoc = pcall(GetItemInfo, link or id)
-        if ok then
+    if (ilvl <= 0 or qual <= 0 or not invLoc or not name) and (link or id) then
+        local gName, _, gQual, gIlvl, _, _, _, _, gInvLoc = SafeGetItemInfo(link or id)
+        if gName ~= nil then
             name = name or gName
             if qual <= 0 and tonumber(gQual) then
                 qual = tonumber(gQual)
@@ -546,6 +796,7 @@ local function ReadPlayerEquipment()
                 eq[def.key] = {
                     id = id,
                     link = link,
+                    slotId = slotId,
                     ilvl = ilvl,
                     qual = qual,
                     twoHand = twoHand,
@@ -597,7 +848,7 @@ local function EvaluateSingleSlot(eqItem, bisChoices, higherChoices, classToken,
     end
 
     local bisEP = ComputeSlotBisEP(bisChoices, classToken, specKey, phaseKey, slotKey, weights)
-    local eqStats = GetItemStatsMerged(eqId, eqItem.link, true)
+    local eqStats = GetItemStatsMerged(eqId, eqItem.link, true, eqItem.slotId)
     local eqVal = ScoreStats(eqStats, weights, classToken, specKey, slotKey)
 
     if bisIdx == 1 then
@@ -727,7 +978,7 @@ local function EvaluateWeapons(eq, classToken, specKey, phaseKey, weights)
         end
         -- BiS ist 1H+OH, Spieler trägt 2H: exakter Match oder kombinierter EP-Vergleich
         local bisIdx = FindInList(mhChoices, eqMH.id)
-        local eqStats = GetItemStatsMerged(eqMH.id, eqMH.link, true)
+        local eqStats = GetItemStatsMerged(eqMH.id, eqMH.link, true, eqMH.slotId)
         local eqVal = ScoreStats(eqStats, weights, classToken, specKey, "mainhand")
         local bisEP = ComputeSlotBisEP(mhChoices, classToken, specKey, phaseKey, "mainhand", weights)
             + ComputeSlotBisEP(ohChoices, classToken, specKey, phaseKey, "offhand", weights)
@@ -760,8 +1011,8 @@ local function EvaluateWeapons(eq, classToken, specKey, phaseKey, weights)
         local bisMHId = mhChoices[1] and mhChoices[1].id or nil
         local _, _, bisMHIs2H = GetItemIlvlAndQual(bisMHId, nil)
         if bisMHIs2H and eqMH and eqOH then
-            local eqStatsMH = GetItemStatsMerged(eqMH.id, eqMH.link, true)
-            local eqStatsOH = GetItemStatsMerged(eqOH.id, eqOH.link, true)
+            local eqStatsMH = GetItemStatsMerged(eqMH.id, eqMH.link, true, eqMH.slotId)
+            local eqStatsOH = GetItemStatsMerged(eqOH.id, eqOH.link, true, eqOH.slotId)
             local eqVal = ScoreStats(eqStatsMH, weights, classToken, specKey, "mainhand")
                 + ScoreStats(eqStatsOH, weights, classToken, specKey, "offhand")
             local bisEP = ComputeSlotBisEP(mhChoices, classToken, specKey, phaseKey, "mainhand", weights)
@@ -914,8 +1165,12 @@ function S:Compute(classToken, specKey, phaseKey, equipmentOverride)
             local sr = slots[def.key]
             if sr and not sr.handledBy2H and sr.weight and sr.weight > 0 then
                 local slotScore = Clamp(math.floor((sr.ratio or 0) * S.SCALE_MAX + 0.5), 0, S.SCALE_MAX)
-                local gain = math.floor(((1.0 - (sr.ratio or 0)) * sr.weight / totalWeight) * S.SCALE_MAX + 0.5)
+                local slotMaxPoints = math.floor((sr.weight / totalWeight) * S.SCALE_MAX + 0.5)
+                local slotPoints = math.floor((sr.ratio or 0) * slotMaxPoints + 0.5)
+                local gain = math.max(0, slotMaxPoints - slotPoints)
                 sr.slotScore = slotScore
+                sr.slotPoints = slotPoints
+                sr.slotMaxPoints = slotMaxPoints
                 sr.gain = gain
                 sr.enchanted = enchantsBySlot[def.key]
                 sr.eqEP = math.floor((sr.eqVal or 0) + 0.5)

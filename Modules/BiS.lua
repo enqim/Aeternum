@@ -177,16 +177,30 @@ local function GetGearChoices(slotDef)
     return nil
 end
 
+local function SafeGetItemInfo(item)
+    if not item then
+        return nil
+    end
+    local fn = (C_Item and type(C_Item.GetItemInfo) == "function" and C_Item.GetItemInfo)
+        or (type(GetItemInfo) == "function" and GetItemInfo)
+        or nil
+    if fn then
+        local ok, n1, n2, n3, n4, n5, n6, n7, n8, n9 = pcall(fn, item)
+        if ok and n1 ~= nil then
+            return n1, n2, n3, n4, n5, n6, n7, n8, n9
+        end
+    end
+    return nil
+end
+
 local function GearItemInfo(id)
     local meta = type(ns.BiSGearItems) == "table" and ns.BiSGearItems[id] or nil
     local name = meta and meta.nameDE or nil
     local qual = meta and meta.qual or nil
-    if (not name or not qual) and type(GetItemInfo) == "function" then
-        local ok, gName, _, gQual = pcall(GetItemInfo, id)
-        if ok then
-            name = name or gName
-            qual = qual or gQual
-        end
+    if not name or not qual then
+        local gName, _, gQual = SafeGetItemInfo(id)
+        name = name or gName
+        qual = qual or gQual
     end
     return name or ("ID " .. tostring(id)), qual
 end
@@ -380,11 +394,9 @@ local function BuildLink(id, kind)
     local entry = FindEntry(id)
     local name = entry and entry.nameDE or tostring(id)
     if kind == "item" then
-        if type(GetItemInfo) == "function" then
-            local _, link = GetItemInfo(id)
-            if type(link) == "string" and link ~= "" then
-                return link
-            end
+        local _, link = SafeGetItemInfo(id)
+        if type(link) == "string" and link ~= "" then
+            return link
         end
         return string.format("|cffffffff|Hitem:%d:0:0:0:0:0:0:0:0|h[%s]|h|r", id, name)
     end
@@ -458,12 +470,21 @@ local function ShowSlotTooltip(btn)
                 if sr.handledBy2H then
                     GameTooltip:AddLine("Zweihandwaffe angelegt (zählt über Waffe)", 0.64, 0.67, 0.60)
                 else
-                    local slotScore = sr.slotScore or math.floor((sr.ratio or 0) * ns.BiSScore.SCALE_MAX + 0.5)
-                    GameTooltip:AddDoubleLine(
-                        "Dein Slot: " .. ns.BiSScore:FormatScore(slotScore) .. " / 10.000",
-                        MatchLabel(sr.match),
-                        0.93, 0.94, 0.89
-                    )
+                    local pct = math.floor((sr.ratio or 0) * 100 + 0.5)
+                    local slotMax = sr.slotMaxPoints or 0
+                    local slotPts = sr.slotPoints or 0
+                    local headerLeft
+                    if slotMax > 0 then
+                        headerLeft = string.format(
+                            "Dein Slot: %d %% (%s / %s Pkt)",
+                            pct,
+                            ns.BiSScore:FormatScore(slotPts),
+                            ns.BiSScore:FormatScore(slotMax)
+                        )
+                    else
+                        headerLeft = string.format("Dein Slot: %d %%", pct)
+                    end
+                    GameTooltip:AddDoubleLine(headerLeft, MatchLabel(sr.match), 0.93, 0.94, 0.89)
                     if sr.eqItem and sr.eqItem.id then
                         local eqName = sr.eqItem.name
                         local eqQual = (sr.eqItem.qual and sr.eqItem.qual > 0) and sr.eqItem.qual or nil
@@ -479,9 +500,9 @@ local function ShowSlotTooltip(btn)
                                 end
                             end
                         end
-                        if not eqQual and sr.eqItem.link and type(GetItemInfo) == "function" then
-                            local okI, _, _, gQual = pcall(GetItemInfo, sr.eqItem.link)
-                            if okI and tonumber(gQual) then
+                        if not eqQual and sr.eqItem.link then
+                            local _, _, gQual = SafeGetItemInfo(sr.eqItem.link)
+                            if tonumber(gQual) then
                                 eqQual = tonumber(gQual)
                             end
                         end
@@ -495,13 +516,12 @@ local function ShowSlotTooltip(btn)
                     local bisEP = sr.bisEP or math.floor((sr.refVal or 0) + 0.5)
                     if sr.match == "bis1" or sr.match == "bisHigher" then
                         if bisEP > 0 then
-                            GameTooltip:AddLine(string.format("Nutzwert: BiS-Referenz (%d EP · 100 %%)", bisEP), 0.72, 0.77, 0.63)
+                            GameTooltip:AddLine(string.format("Nutzwert: BiS-Referenz (%d EP)", bisEP), 0.72, 0.77, 0.63)
                         end
                     elseif sr.match == "fallback" then
                         GameTooltip:AddLine("Nutzwert: Keine direkten Stats (Effekt-Schätzwert)", 0.64, 0.67, 0.60)
                     elseif bisEP > 0 and (sr.match == "stat" or (sr.match == "bisAlt" and eqEP > 0)) then
-                        local pct = math.floor((sr.ratio or 0) * 100 + 0.5)
-                        GameTooltip:AddLine(string.format("Nutzwert: %d EP von %d EP (%d %%)", eqEP, bisEP, pct), 0.75, 0.78, 0.70)
+                        GameTooltip:AddLine(string.format("Nutzwert: %d EP von %d EP", eqEP, bisEP), 0.75, 0.78, 0.70)
                     end
                     if (sr.gain or 0) > 0 then
                         GameTooltip:AddLine(
