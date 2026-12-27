@@ -1773,6 +1773,144 @@ function S:RegisterOnChange(fn)
     callbacks[#callbacks + 1] = fn
 end
 
+-- Liefert für einen angekündigten Raid alle noch nicht angelegten BiS-Drops
+-- der eigenen Klasse und aktiven Skillung (mit optionalem boss-Feld aus BiS_Gear.lua).
+function S:GetRaidBiSDrops(raidTitle)
+    if type(raidTitle) ~= "string" or raidTitle == "" then
+        return nil
+    end
+    local function Low(str)
+        if type(str) ~= "string" then
+            return ""
+        end
+        if ns and type(ns.LowerUTF8) == "function" then
+            return ns:LowerUTF8(str)
+        end
+        return str:lower()
+    end
+
+    local lowTitle = Low(raidTitle)
+    local raidKey = nil
+    if ns and ns.Raids and type(ns.Raids.list) == "table" then
+        for _, def in ipairs(ns.Raids.list) do
+            if (def.de and Low(def.de) == lowTitle) or (def.name and Low(def.name) == lowTitle) then
+                raidKey = def.key
+                break
+            end
+        end
+    end
+    if not raidKey then
+        if lowTitle:find("onyxia", 1, true) then
+            raidKey = "ony"
+        elseif lowTitle:find("hyjal", 1, true) then
+            raidKey = "hyjal"
+        elseif lowTitle:find("tiefengrabh", 1, true) or lowTitle:find("barrow", 1, true) then
+            raidKey = "barrow"
+        end
+    end
+    if not raidKey then
+        return nil
+    end
+
+    if type(UnitClass) ~= "function" then
+        return nil
+    end
+    local _, classToken = UnitClass("player")
+    local specKey = S:GetPreferredPlayerSpec()
+    local specData = classToken and specKey and ns and ns.BiSGear and ns.BiSGear[classToken] and ns.BiSGear[classToken][specKey]
+    if type(specData) ~= "table" then
+        return nil
+    end
+
+    local equippedIds = {}
+    if type(GetInventorySlotInfo) == "function" and type(GetInventoryItemID) == "function" then
+        for _, def in ipairs(S.SLOT_DEFS) do
+            local slotId = GetInventorySlotInfo(def.token)
+            if type(slotId) == "number" then
+                local iid = GetInventoryItemID("player", slotId)
+                if type(iid) == "number" and iid > 0 then
+                    equippedIds[iid] = true
+                end
+            end
+        end
+    end
+
+    local function MatchSource(src)
+        local ls = Low(src)
+        if raidKey == "ony" then
+            if ls:find("onyxia", 1, true) then
+                return true, ls:find("quest", 1, true) and "Onyxia-Quest" or "Onyxia"
+            end
+        elseif raidKey == "hyjal" then
+            if ls:find("hyjal", 1, true) then
+                return true, ls:find("quest", 1, true) and "Hyjal-Quest" or "Hyjalgipfel"
+            end
+        elseif raidKey == "barrow" then
+            if ls:find("tiefengrabh", 1, true) or ls:find("barrow", 1, true) then
+                return true, "Tiefengrabhügel"
+            end
+        end
+        return false, nil
+    end
+
+    local seen, results = {}, {}
+    local itemsMeta = ns and ns.BiSGearItems
+    local getItemName = C_Item and type(C_Item.GetItemNameByID) == "function" and C_Item.GetItemNameByID or nil
+    for _, phaseKey in ipairs({ "p1", "preraid" }) do
+        local pdata = specData[phaseKey]
+        if type(pdata) == "table" then
+            for slotOrder, def in ipairs(S.SLOT_DEFS) do
+                local entries = pdata[def.key]
+                if type(entries) == "table" then
+                    for rank, entry in ipairs(entries) do
+                        local iid = type(entry) == "table" and tonumber(entry.id) or nil
+                        if iid and not equippedIds[iid] and not seen[iid] then
+                            local matched, defaultBoss = MatchSource(entry.src)
+                            if matched then
+                                seen[iid] = true
+                                local meta = type(itemsMeta) == "table" and itemsMeta[iid] or nil
+                                local name = (meta and type(meta.nameDE) == "string" and meta.nameDE ~= "" and meta.nameDE)
+                                    or (getItemName and getItemName(iid))
+                                    or ("Item #" .. tostring(iid))
+                                local qual = (meta and tonumber(meta.qual)) or 4
+                                local boss = (type(entry.boss) == "string" and entry.boss ~= "" and entry.boss) or defaultBoss or ""
+                                results[#results + 1] = {
+                                    id = iid,
+                                    name = name,
+                                    qual = qual,
+                                    boss = boss,
+                                    src = entry.src or "",
+                                    slotKey = def.key,
+                                    slotLabel = def.label,
+                                    slotOrder = slotOrder,
+                                    rank = rank,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(results, function(a, b)
+        if a.rank ~= b.rank then
+            return a.rank < b.rank
+        end
+        if a.slotOrder ~= b.slotOrder then
+            return a.slotOrder < b.slotOrder
+        end
+        return a.name < b.name
+    end)
+
+    return {
+        raidKey = raidKey,
+        specKey = specKey,
+        specLabel = S:GetSpecLabel(specKey) or specKey,
+        items = results,
+    }
+end
+
 local function NotifyChanged()
     SaveOwnSnapshot(false)
     NotifyListenersOnly()

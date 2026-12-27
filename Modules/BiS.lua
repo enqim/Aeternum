@@ -69,7 +69,7 @@ local SetupModelControls, ApplyBackground
 local slotButtons = {}
 local rowPool = {}
 local classDropdown
-local activeTab = "enchants" -- "gear", "enchants", "consumables"
+local activeTab = "gear" -- "gear", "enchants", "consumables"
 local selectedPhase = "p1"
 local gearTab, consBtn, enchTab, consHeaders, consEmpty = nil, nil, nil, {}, {}
 local phaseHost
@@ -1624,7 +1624,7 @@ ns.BiSPage = ns.BiSPage or {}
 function ns.BiSPage.SelectSlot(def)
     selectedSlot = def
     if activeTab == "consumables" then
-        activeTab = "enchants"
+        activeTab = "gear"
     end
     RefreshSlots()
     RefreshDetail()
@@ -1769,7 +1769,7 @@ local function Build(parent)
     local INFO_BLOCKS = {
         { head = "Aeternum BiS-Score (0 – 10.000)" },
         { text = "Der Score misst auf einer Skala von 0 bis 10.000 (0,00 % bis 100,00 %), wie nah deine angelegte Ausrüstung an der Best-in-Slot-Vorgabe deiner Skillung liegt." },
-        { text = "Phase 1 (T1) ist der aktuell freigeschaltete Raid-Content (Tier-1-Stufe: Geschmolzener Kern, Onyxia & aktuelle Phase-1-Items) und dient als Standard-Ansicht. Pre-Raid entspricht dem besten erreichbaren Einstiegs-Gear vor den Raids (T0/T0.5, 5er-Dungeons, Quests, Handwerk & Ruf). Ein Phase-1-(T1)-BiS-Teil zählt im Pre-Raid ebenfalls als 100 %." },
+        { text = "Phase 1 (T1) ist der aktuell freigeschaltete Raid-Content (Tiefengrabhügel, Hyjalgipfel, Onyxias Hort & aktuelle Phase-1-Items) und dient als Standard-Ansicht. Pre-Raid entspricht dem besten erreichbaren Einstiegs-Gear vor den Raids (T0/T0.5, 5er-Dungeons, Quests, Handwerk & Ruf). Ein Phase-1-(T1)-BiS-Teil zählt im Pre-Raid ebenfalls als 100 %." },
         { head = "Lineares Anteilsmodell (Item-EP / BiS-EP)" },
         { text = "Jeder Gegenstand erhält einen skillungsbezogenen Nutzwert in Effektiven Punkten (EP) aus seinen Stats (Stärke, Beweglichkeit, Zaubermacht, Trefferwert, Krit usw.). Dein Slot-Anteil ist einfach: angelegte EP ÷ BiS-EP." },
         { text = "Beispiel: Erreicht deine Hose 70 EP und die BiS-Hose 100 EP, zählt dieser Slot exakt 70 % (7.000). Die genaue Rechnung siehst du direkt im Slot-Tooltip." },

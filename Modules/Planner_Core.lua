@@ -1820,8 +1820,10 @@ function RP.InviteRoster(raid)
         return
     end
     local inGroup = type(IsInGroup) == "function" and IsInGroup()
-    if inGroup and type(UnitIsGroupLeader) == "function" and not UnitIsGroupLeader("player") then
-        PrintInfo("Nur der Gruppenleiter kann einladen.")
+    local isLeader = type(UnitIsGroupLeader) == "function" and UnitIsGroupLeader("player")
+    local isAssist = type(IsInRaid) == "function" and IsInRaid() and type(UnitIsGroupAssistant) == "function" and UnitIsGroupAssistant("player")
+    if inGroup and not isLeader and not isAssist then
+        PrintInfo("Nur Gruppenleiter oder Schlachtzug-Assistenten können einladen.")
         return
     end
     local L = BuildRoster(raid)
@@ -1972,9 +1974,62 @@ function RP.SetExt(raid, rawName, role, on, confirmed)
     return true, name
 end
 
+-- Standardrolle eines Gildenmitglieds aus der Mitgliederliste/Gildennotiz ableiten ("T", "H", "D").
+local function MemberDefaultRole(name)
+    if not name or name == "" then
+        return "D"
+    end
+    if type(ns.GetNoteRole) == "function" then
+        local r = ns:GetNoteRole(name)
+        if r == "T" or r == "H" or r == "D" then
+            return r
+        end
+    end
+    if type(ns.GetGuildRoles) == "function" then
+        local roles = ns:GetGuildRoles()
+        local label = type(roles) == "table" and roles[name] or nil
+        if type(label) == "string" and label ~= "" then
+            local first = label:match("^([^/]+)") or label
+            if first == "Tank" then
+                return "T"
+            elseif first == "Heiler" then
+                return "H"
+            elseif first == "DD" then
+                return "D"
+            end
+        end
+    end
+    return "D"
+end
+
+-- Alle Raid-Kader-Mitglieder (mit oder ohne Addon), die für diesen Termin noch keinen Status haben.
+local function KaderNoAddon(raid, roster)
+    local out = {}
+    if not raid then
+        return out
+    end
+    roster = roster or (type(ns.GetRoster) == "function" and ns:GetRoster(30) or nil)
+    local names = roster and roster.names
+    if type(names) ~= "table" then
+        return out
+    end
+    for _, name in ipairs(names) do
+        if IsKaderRank(name) then
+            local hasStatus = (raid.su and raid.su[name] ~= nil)
+                or (raid.wl and raid.wl[name] and raid.wl[name].on)
+                or (raid.ex and raid.ex[name] and raid.ex[name].on)
+            if not hasStatus then
+                out[#out + 1] = name
+            end
+        end
+    end
+    table.sort(out)
+    return out
+end
+
 -- Leiter setzt den Status eines Spielers: "W" Warteliste, "V" vorläufig, "N" abgelehnt,
--- "Y" angemeldet (landet unter "Nicht eingeteilt", von dort ins Roster ziehen)
-function RP.SetStatus(raid, name, st)
+-- "Y" angemeldet (landet unter "Nicht eingeteilt" oder direkt auf targetSlot)
+function RP.SetStatus(raid, name, st, targetSlot)
     local own = OwnName()
     if not CanManage(raid, own) or (st ~= "W" and st ~= "V" and st ~= "N" and st ~= "Y") then
         return
@@ -2005,7 +2060,7 @@ function RP.SetStatus(raid, name, st)
         RP.SetWait(raid, name, false)
     end
     if su or not ex then
-        local role = su and su.r or "D"
+        local role = (su and su.r) or MemberDefaultRole(name)
         local t = NextT(su)
         ApplySignup(raid, name, role, st, t)
         Send(table.concat({ "T", raid.id, name, role, st, t, own }, "|"))
@@ -2015,7 +2070,41 @@ function RP.SetStatus(raid, name, st)
         Send(table.concat({ "X", raid.id, name, ex.r, st, "1", t, own }, "|"))
     end
     if st == "Y" and KindOf(raid) ~= "G" then
-        RP.MoveSlot(raid, name, 0) -- nicht eingeteilt
+        RP.MoveSlot(raid, name, type(targetSlot) == "number" and targetSlot or 0)
+    end
+    if RefreshAll then
+        RefreshAll()
+    end
+end
+
+-- Leiter ändert die Rolle eines Spielers (oder nimmt einen Spieler ohne Status direkt mit dieser Rolle auf)
+function RP.SetRole(raid, name, role)
+    local own = OwnName()
+    if not raid or not name or not CanManage(raid, own) or KindOf(raid) == "G" then
+        return
+    end
+    if role ~= "T" and role ~= "H" and role ~= "D" then
+        return
+    end
+    local su = raid.su[name]
+    local ex = raid.ex and raid.ex[name]
+    local t = Now()
+    if ex and not su then
+        if ex.t and ex.t >= t then
+            t = ex.t + 1
+        end
+        ApplyExt(raid, name, role, true, t, ex.s)
+        Send(table.concat({ "X", raid.id, name, role, ex.s, "1", t, own }, "|"))
+    else
+        local st = (su and su.s) or "Y"
+        if su and su.t and su.t >= t then
+            t = su.t + 1
+        end
+        ApplySignup(raid, name, role, st, t)
+        Send(table.concat({ "T", raid.id, name, role, st, t, own }, "|"))
+        if not su and not (raid.wl and raid.wl[name] and raid.wl[name].on) then
+            RP.MoveSlot(raid, name, 0)
+        end
     end
     if RefreshAll then
         RefreshAll()
@@ -2045,7 +2134,7 @@ function RP.ShowMemberMenu(raid, name)
             if L.placed[name] then
                 entries[#entries + 1] = { text = "Nicht eingeteilt", onClick = function() RP.MoveSlot(raid, name, 0) end }
             end
-        elseif st == "V" or st == "W" or st == "N" then
+        elseif st == "V" or st == "W" or st == "N" or st == nil then
             entries[#entries + 1] = { text = "Nicht eingeteilt", onClick = function() RP.SetStatus(raid, name, "Y") end }
         end
     end
@@ -2057,6 +2146,18 @@ function RP.ShowMemberMenu(raid, name)
     end
     if st ~= "N" then
         entries[#entries + 1] = { text = "Abgelehnt", onClick = function() RP.SetStatus(raid, name, "N") end }
+    end
+    if KindOf(raid) ~= "G" then
+        entries[#entries + 1] = { text = st and "— Rolle ändern —" or "— Als Rolle aufnehmen —", disabled = true }
+        local su = raid.su[name]
+        local curRole = (su and su.r) or (ex and ex.r) or nil
+        for _, r in ipairs(ROLE_ORDER) do
+            if st ~= nil and curRole == r then
+                entries[#entries + 1] = { text = ROLES[r] .. " (aktuell)", disabled = true }
+            else
+                entries[#entries + 1] = { text = ROLES[r], onClick = function() RP.SetRole(raid, name, r) end }
+            end
+        end
     end
     if ex then
         entries[#entries + 1] = { text = "Entfernen", onClick = function()
@@ -2710,6 +2811,8 @@ RP.I = {
     MakePanelBackdrop = MakePanelBackdrop,
     MakeButton = MakeButton,
     DefaultRole = DefaultRole,
+    MemberDefaultRole = MemberDefaultRole,
+    KaderNoAddon = KaderNoAddon,
     SetTip = SetTip,
     ApplyRaid = ApplyRaid,
     ApplySignup = ApplySignup,

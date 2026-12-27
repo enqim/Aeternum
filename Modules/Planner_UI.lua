@@ -41,6 +41,8 @@ local Respond = I.Respond
 local MakePanelBackdrop = I.MakePanelBackdrop
 local MakeButton = I.MakeButton
 local DefaultRole = I.DefaultRole
+local MemberDefaultRole = I.MemberDefaultRole
+local KaderNoAddon = I.KaderNoAddon
 local SetTip = I.SetTip
 local ApplyRaid = I.ApplyRaid
 local ApplySignup = I.ApplySignup
@@ -1378,6 +1380,135 @@ local function GetCard(i)
     card.me:SetWordWrap(false)
 
     card.me:SetPoint("RIGHT", card, "RIGHT", -10, 0)
+
+    -- Hervorgehobene BiS-Gear-Box unten in der Raid-Ankündigung (nur bei Treffern sichtbar)
+    card.bisBox = CreateFrame("Button", nil, card)
+    card.bisBox:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -(K.CARD_H - 2))
+    card.bisBox:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -(K.CARD_H - 2))
+    card.bisBox:RegisterForClicks("LeftButtonUp")
+    card.bisBg = card.bisBox:CreateTexture(nil, "BACKGROUND")
+    card.bisBg:SetTexture(WHITE)
+    card.bisBg:SetVertexColor(0.10, 0.13, 0.15, 0.96)
+    card.bisBg:SetAllPoints(card.bisBox)
+    card.bisAccent = card.bisBox:CreateTexture(nil, "BORDER")
+    card.bisAccent:SetTexture(WHITE)
+    card.bisAccent:SetVertexColor(0.95, 0.78, 0.28, 1)
+    card.bisAccent:SetWidth(2)
+    card.bisAccent:SetPoint("TOPLEFT")
+    card.bisAccent:SetPoint("BOTTOMLEFT")
+    card.bisTop = card.bisBox:CreateTexture(nil, "BORDER")
+    card.bisTop:SetTexture(WHITE)
+    card.bisTop:SetVertexColor(0.95, 0.78, 0.28, 0.35)
+    card.bisTop:SetHeight(1)
+    card.bisTop:SetPoint("TOPLEFT")
+    card.bisTop:SetPoint("TOPRIGHT")
+    card.bisTitle = card.bisBox:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    card.bisTitle:SetPoint("TOPLEFT", card.bisBox, "TOPLEFT", 8, -4)
+    card.bisTitle:SetPoint("TOPRIGHT", card.bisBox, "TOPRIGHT", -8, -4)
+    card.bisTitle:SetJustifyH("LEFT")
+    card.bisTitle:SetWordWrap(false)
+    card.bisChips = {}
+    card.GetBisChip = function(j)
+        local chip = card.bisChips[j]
+        if chip then
+            return chip
+        end
+        chip = CreateFrame("Button", nil, card.bisBox)
+        chip:SetHeight(18)
+        chip:RegisterForClicks("LeftButtonUp")
+        local chl = chip:CreateTexture(nil, "HIGHLIGHT")
+        chl:SetTexture(WHITE)
+        chl:SetVertexColor(1, 0.82, 0.30, 0.14)
+        chl:SetAllPoints(chip)
+        chip.icon = chip:CreateTexture(nil, "ARTWORK")
+        chip.icon:SetSize(14, 14)
+        chip.icon:SetPoint("LEFT", chip, "LEFT", 2, 0)
+        chip.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        chip.text = chip:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        chip.text:SetPoint("LEFT", chip.icon, "RIGHT", 4, 0)
+        chip.text:SetJustifyH("LEFT")
+        chip.text:SetWordWrap(false)
+        chip:SetScript("OnEnter", function(self)
+            local it = self.item
+            if not it or not GameTooltip then
+                return
+            end
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            local ok = pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. tostring(it.id))
+            if not ok or GameTooltip:NumLines() == 0 then
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(it.name or ("Item #" .. tostring(it.id)), 1, 0.82, 0.30)
+            end
+            GameTooltip:AddLine(" ")
+            local left = (it.slotLabel or "") .. (it.rank == 1 and " · BiS #1" or " · Alternative")
+            GameTooltip:AddDoubleLine(left, it.boss or "", 1, 0.82, 0.30, 0.85, 0.88, 0.82)
+            GameTooltip:AddLine("Klick: Item-Tooltip öffnen · Shift-Klick: In Chat verlinken", 0.55, 0.59, 0.50)
+            GameTooltip:Show()
+        end)
+        chip:SetScript("OnLeave", function()
+            if GameTooltip then
+                GameTooltip:Hide()
+            end
+        end)
+        chip:SetScript("OnClick", function(self)
+            local it = self.item
+            if not it then
+                return
+            end
+            local link
+            if C_Item and type(C_Item.GetItemInfo) == "function" then
+                local _, l = C_Item.GetItemInfo(it.id)
+                link = l
+            end
+            if type(link) ~= "string" and type(GetItemInfo) == "function" then
+                local _, l = GetItemInfo(it.id)
+                link = l
+            end
+            if type(link) ~= "string" then
+                link = string.format("%s|Hitem:%d::::::::60:::::|h[%s]|h|r", self.qc or "|cffe6eadc", it.id, it.name or ("Item #" .. tostring(it.id)))
+            end
+            if type(IsShiftKeyDown) == "function" and IsShiftKeyDown() and type(ChatEdit_InsertLink) == "function" then
+                ChatEdit_InsertLink(link)
+            elseif type(SetItemRef) == "function" then
+                pcall(SetItemRef, "item:" .. tostring(it.id), link, "LeftButton")
+            elseif ItemRefTooltip then
+                ItemRefTooltip:SetOwner(UIParent, "ANCHOR_PRESERVE")
+                pcall(ItemRefTooltip.SetHyperlink, ItemRefTooltip, "item:" .. tostring(it.id))
+                ItemRefTooltip:Show()
+            end
+        end)
+        card.bisChips[j] = chip
+        return chip
+    end
+    card.bisBox:SetScript("OnClick", function()
+        if card.raidId then
+            SelectRaid(card.raidId)
+        end
+    end)
+    card.bisBox:SetScript("OnEnter", function(self)
+        local bis = card.bisData
+        if not bis or not bis.items or #bis.items == 0 or not GameTooltip then
+            return
+        end
+        local qColors = { [2] = "|cff1eff00", [3] = "|cff0070dd", [4] = "|cffa335ee", [5] = "|cffff8000" }
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("BiS-Gear – " .. (bis.specLabel or ""), 1, 0.82, 0.30)
+        for _, it in ipairs(bis.items) do
+            local qc = qColors[it.qual] or "|cffe6eadc"
+            local right = (it.slotLabel or "") .. (it.boss and it.boss ~= "" and (" · " .. it.boss) or "") .. (it.rank == 1 and " · BiS #1" or " · Alt.")
+            GameTooltip:AddDoubleLine(qc .. (it.name or "") .. "|r", right, 1, 1, 1, 0.65, 0.68, 0.62)
+        end
+        GameTooltip:AddLine("Nicht angelegt · Klick öffnet Raid-Details", 0.55, 0.59, 0.50, true)
+        GameTooltip:Show()
+    end)
+    card.bisBox:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    card.bisBox:Hide()
+
     board.cards[i] = card
     return card
 end
@@ -1406,8 +1537,8 @@ local function Over(frame)
     return x >= l and x <= r and y >= b and y <= t
 end
 
--- Eigene Fenster für die Listen unter dem Roster (P nicht eingeteilt, V vorläufig, W Warteliste, N abgelehnt)
-local LW = { wins = {}, slots = {}, order = { "P", "V", "W", "N" } }
+-- Eigene Fenster für die Listen unter dem Roster (P nicht eingeteilt, V vorläufig, W Warteliste, N abgelehnt, K Raidkader ohne Addon)
+local LW = { wins = {}, slots = {}, order = { "P", "V", "W", "N", "K" } }
 local function GetListRow(index)
     local row = detail.rows[index]
     if row then
@@ -1459,19 +1590,22 @@ local function GetListRow(index)
     return row
 end
 
--- Eigene Fenster für die Listen unter dem Roster: P nicht eingeteilt, V vorläufig, W Warteliste, N abgelehnt
+-- Eigene Fenster für die Listen unter dem Roster: P nicht eingeteilt, V vorläufig, W Warteliste, N abgelehnt, K Raidkader
 LW.info = {
     P = { title = "Nicht eingeteilt", color = { 0.72, 0.77, 0.63 }, hint = "Spieler per Drag & Drop ins Roster ziehen oder aus dem Roster hierher." },
     V = { title = "Vorläufig", color = { 0.45, 0.72, 0.95 }, hint = "Hierher ziehen = vorläufig. Zum Einteilen erst nach „Nicht eingeteilt“ ziehen (oder Rechtsklick), dann ins Roster." },
     W = { title = "Warteliste", color = { 0.95, 0.65, 0.30 }, hint = "Hierher ziehen = Warteliste. Zum Einteilen erst nach „Nicht eingeteilt“ ziehen (oder Rechtsklick), dann ins Roster." },
     N = { title = "Abgelehnt", color = { 0.60, 0.60, 0.58 }, hint = "Hierher ziehen = abgelehnt. Zum Einteilen erst nach „Nicht eingeteilt“ ziehen (oder Rechtsklick), dann ins Roster." },
+    K = { title = "Raidkader", color = { 0.62, 0.78, 0.62 }, hint = "Alle Raid-Kader-Mitglieder ohne bisherigen Status. Zum Aufnehmen nach „Nicht eingeteilt“ oder direkt auf einen Raid-Platz ziehen (oder Rechtsklick)." },
 }
 
 local function DropTarget()
     for _, key in ipairs(LW.order) do
-        local w = LW.wins[key]
-        if w and w:IsShown() and Over(w) then
-            return "list", key
+        if key ~= "K" then
+            local w = LW.wins[key]
+            if w and w:IsShown() and Over(w) then
+                return "list", key
+            end
         end
     end
     if not Over(detail.scroll) then
@@ -1516,9 +1650,11 @@ local function StopDrag()
         return
     end
     local kind, target = DropTarget()
-    local fromList = d.from and d.from ~= "P" -- aus Vorläufig/Warteliste/Abgelehnt gezogen
+    local fromList = d.from and d.from ~= "P" -- aus Vorläufig/Warteliste/Abgelehnt/Raidkader gezogen
     if kind == "list" then
-        if target == "P" then
+        if target == "K" then
+            return
+        elseif target == "P" then
             if fromList then
                 RP.SetStatus(raid, d.name, "Y") -- anmelden und unter "Nicht eingeteilt" stellen
             elseif d.from == nil then
@@ -1530,6 +1666,8 @@ local function StopDrag()
     elseif kind == "slot" then
         if not fromList then
             RP.MoveSlot(raid, d.name, target)
+        elseif d.from == "K" then
+            RP.SetStatus(raid, d.name, "Y", target)
         end
     elseif kind == "wait" then
         RP.SetStatus(raid, d.name, "W")
@@ -1668,13 +1806,20 @@ end
 
 -- Alle Listenfenster öffnen; sind schon alle offen, alle schließen
 function LW.ToggleAll()
-    local anyClosed = false
+    local kind = KindOf(SelectedRaid())
+    local keys = {}
     for _, key in ipairs(LW.order) do
+        if key ~= "K" or kind == "R" then
+            keys[#keys + 1] = key
+        end
+    end
+    local anyClosed = false
+    for _, key in ipairs(keys) do
         if not LW.Open(key) then
             anyClosed = true
         end
     end
-    for _, key in ipairs(LW.order) do
+    for _, key in ipairs(keys) do
         LW.Get(key):SetShown(anyClosed)
     end
     RefreshAll()
@@ -1799,6 +1944,7 @@ function LW.Fill(key, players, roster)
     local slots = LW.slots[key]
     local n = #players
     f.title:SetText(string.format("%s (%d)", LW.info[key].title, n))
+    f.hint:SetText(detail.canManage and LW.info[key].hint or "Nur Ansicht (Verschieben und Einteilen nur für Verwalter).")
     f.empty:SetShown(n == 0)
     f.lastPlayers, f.lastRoster = players, roster
     local contentW = tonumber(f.scroll:GetWidth())
@@ -1833,7 +1979,7 @@ function LW.PlayersOf(raid, names)
     for _, name in ipairs(names) do
         local su = raid.su[name]
         local ex = (not su) and raid.ex and raid.ex[name] or nil
-        out[#out + 1] = { name = name, role = (su and su.r) or (ex and ex.r) or "D", ext = ex and true or nil }
+        out[#out + 1] = { name = name, role = (su and su.r) or (ex and ex.r) or MemberDefaultRole(name), ext = ex and true or nil }
     end
     return out
 end
@@ -1853,8 +1999,8 @@ local function LayoutBody(raid, width, canManage, roles, wait, declined, roster,
         rowsUsed = rowsUsed + 1
         local row = GetListRow(rowsUsed)
         row.text:ClearAllPoints()
-        row.text:SetPoint("LEFT", row, "LEFT", (tog and canManage) and 36 or 12, 0)
-        row.tog:SetShown(tog ~= nil and canManage)
+        row.text:SetPoint("LEFT", row, "LEFT", tog and 36 or 12, 0)
+        row.tog:SetShown(tog ~= nil)
         row.tog.key = tog
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
@@ -1985,29 +2131,25 @@ local function LayoutBody(raid, width, canManage, roles, wait, declined, roster,
     -- Vorläufig Angemeldete (zählen nicht in die Einteilung)
     tentative = tentative or {}
     y = y + 6
-    local winV = LW.Open("V")
-    if winV then
+    if LW.Open("V") then
         LW.Fill("V", LW.PlayersOf(raid, tentative), roster)
     end
     AddRow(string.format("Vorläufig (%d)", #tentative), 0.45, 0.72, 0.95, nil, nil, kind ~= "G" and "V" or nil)
-    if not winV then
+    if kind == "G" then
         for _, name in ipairs(tentative) do
             local r, g, b = ClassColorOf(roster, name)
-            local su = raid.su[name]
-            local roleText = kind ~= "G" and su and ROLES[su.r] and ("  |cff9a9a94(" .. ROLES[su.r] .. ")|r") or ""
-            AddRow("   " .. name .. roleText .. ExtMark(raid, name), r, g, b, name, true)
+            AddRow("   " .. name .. ExtMark(raid, name), r, g, b, name, true)
         end
     end
 
     -- Warteliste (hierhin ziehen = auf die Warteliste setzen) und Abgelehnt
     y = y + 6
     local waitTop = y
-    local winW = LW.Open("W")
-    if winW then
+    if LW.Open("W") then
         LW.Fill("W", LW.PlayersOf(raid, wait), roster)
     end
     AddRow(string.format("Warteliste (%d)", #wait), 0.95, 0.65, 0.30, nil, nil, kind ~= "G" and "W" or nil)
-    if not winW then
+    if kind == "G" then
         for _, name in ipairs(wait) do
             local r, g, b = ClassColorOf(roster, name)
             AddRow("   " .. name .. ExtMark(raid, name), r, g, b, name, false)
@@ -2019,15 +2161,26 @@ local function LayoutBody(raid, width, canManage, roles, wait, declined, roster,
     detail.waitZone:SetHeight(y - waitTop)
     detail.waitZone:Show()
     y = y + 6
-    local winN = LW.Open("N")
-    if winN then
+    if LW.Open("N") then
         LW.Fill("N", LW.PlayersOf(raid, declined), roster)
     end
     AddRow(string.format("Abgelehnt (%d)", #declined), 0.60, 0.60, 0.58, nil, nil, kind ~= "G" and "N" or nil)
-    if not winN then
+    if kind == "G" then
         for _, name in ipairs(declined) do
             AddRow("   " .. name .. ExtMark(raid, name), 0.60, 0.60, 0.58, name)
         end
+    end
+
+    -- Raidkader ohne bekanntes Addon (nur per Doppelpfeil-Fenster; Verschieben/Aufnehmen nur für Verwalter)
+    if kind == "R" then
+        y = y + 6
+        local kader = KaderNoAddon(raid, roster)
+        if LW.Open("K") then
+            LW.Fill("K", LW.PlayersOf(raid, kader), roster)
+        end
+        AddRow(string.format("Raidkader (%d)", #kader), 0.62, 0.78, 0.62, nil, nil, "K")
+    elseif LW.wins["K"] and LW.wins["K"]:IsShown() then
+        LW.wins["K"]:Hide()
     end
     for i = rowsUsed + 1, #detail.rows do
         detail.rows[i]:Hide()
@@ -2056,7 +2209,7 @@ local function RefreshDetailView(raid)
     end
 
     -- Kopf
-    dv.allBtn:SetShown(canManage and kind ~= "G")
+    dv.allBtn:SetShown(kind ~= "G")
     dv.title:SetText(raid.title .. (raid.st == "C" and "  |cffd96660AUSGESETZT|r" or ""))
     dv.when:SetText(DateStr(raid.ts))
     dv.by:SetText("Erstellt von " .. (raid.by or "?"))
@@ -2345,7 +2498,65 @@ local function RefreshDetail()
             card.me:SetTextColor(0.55, 0.59, 0.50)
         end
 
-        y = y + K.CARD_H + K.CARD_GAP
+        local cardH = K.CARD_H
+        local bis = (KindOf(raid) == "R" and ns.BiSScore and type(ns.BiSScore.GetRaidBiSDrops) == "function")
+            and ns.BiSScore:GetRaidBiSDrops(raid.title) or nil
+        if bis and bis.items and #bis.items > 0 then
+            local qColors = { [2] = "|cff1eff00", [3] = "|cff0070dd", [4] = "|cffa335ee", [5] = "|cffff8000" }
+            local availW = math.max(120, cw - 36)
+            card.bisData = bis
+            card.bisTitle:SetText("|cffffd14dBiS-Gear|r  |cff9aa392(" .. (bis.specLabel or "") .. ")|r")
+            local cx, cy = 8, 19
+            for j, it in ipairs(bis.items) do
+                local chip = card.GetBisChip(j)
+                local qc = qColors[it.qual] or "|cffe6eadc"
+                local bossSuffix = (it.boss and it.boss ~= "") and (" (" .. it.boss .. ")") or ""
+                local iconTex = (type(GetItemIcon) == "function" and GetItemIcon(it.id))
+                    or (C_Item and type(C_Item.GetItemIconByID) == "function" and C_Item.GetItemIconByID(it.id))
+                    or "Interface\\Icons\\INV_Misc_QuestionMark"
+                chip.item = it
+                chip.qc = qc
+                chip.icon:SetTexture(iconTex)
+                chip.text:SetWidth(0)
+                chip.text:SetText(qc .. it.name .. "|r|cff9aa392" .. bossSuffix .. "|r")
+                local tw = chip.text:GetStringWidth() or 0
+                if tw < 10 then
+                    tw = #(it.name .. bossSuffix) * 6.2
+                end
+                local maxTextW = math.max(40, availW - 26)
+                if tw > maxTextW then
+                    chip.text:SetWidth(maxTextW)
+                    tw = maxTextW
+                end
+                local chipW = math.min(availW, math.ceil(14 + 4 + tw + 8))
+                if cx > 8 and (cx - 8 + chipW) > availW then
+                    cx = 8
+                    cy = cy + 20
+                end
+                chip:ClearAllPoints()
+                chip:SetPoint("TOPLEFT", card.bisBox, "TOPLEFT", cx, -cy)
+                chip:SetSize(chipW, 18)
+                chip:Show()
+                cx = cx + chipW + 10
+            end
+            for j = #bis.items + 1, #card.bisChips do
+                card.bisChips[j]:Hide()
+                card.bisChips[j].item = nil
+            end
+            local boxH = cy + 18 + 6
+            card.bisBox:SetHeight(boxH)
+            card.bisBox:Show()
+            cardH = K.CARD_H + boxH + 6
+        else
+            card.bisData = nil
+            for j = 1, #card.bisChips do
+                card.bisChips[j]:Hide()
+                card.bisChips[j].item = nil
+            end
+            card.bisBox:Hide()
+        end
+        card:SetHeight(cardH)
+        y = y + cardH + K.CARD_GAP
     end
     for i = #all + 1, #board.cards do
         board.cards[i]:Hide()
@@ -2760,7 +2971,7 @@ local function Build(parent)
     dv.allBtn:SetScript("OnClick", function()
         LW.ToggleAll()
     end)
-    SetTip(dv.allBtn, "Listen-Fenster", "Öffnet alle Fenster für Nicht eingeteilt, Vorläufig, Warteliste und Abgelehnt auf einmal. Noch einmal klicken schließt sie wieder.")
+    SetTip(dv.allBtn, "Listen-Fenster", "Öffnet alle Fenster für Nicht eingeteilt, Vorläufig, Warteliste, Abgelehnt und (bei Raids) Raidkader auf einmal. Noch einmal klicken schließt sie wieder.")
     dv.when = dv:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     dv.when:SetPoint("BOTTOMLEFT", dv.title, "BOTTOMRIGHT", 16, 1)
     dv.when:SetTextColor(0.90, 0.92, 0.86)
@@ -2980,6 +3191,13 @@ local function Build(parent)
     parent:HookScript("OnShow", function()
         RefreshAll()
     end)
+    if ns.BiSScore and type(ns.BiSScore.RegisterOnChange) == "function" then
+        ns.BiSScore:RegisterOnChange(function()
+            if S.rootFrame and S.rootFrame:IsShown() then
+                RefreshAll()
+            end
+        end)
+    end
     RefreshAll()
 end
 
