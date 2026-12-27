@@ -1869,8 +1869,9 @@ function S:GetRaidBiSDrops(raidTitle)
                             if matched then
                                 seen[iid] = true
                                 local meta = type(itemsMeta) == "table" and itemsMeta[iid] or nil
-                                local name = (meta and type(meta.nameDE) == "string" and meta.nameDE ~= "" and meta.nameDE)
-                                    or (getItemName and getItemName(iid))
+                                local liveName = getItemName and getItemName(iid) or nil
+                                local name = (type(liveName) == "string" and liveName ~= "" and liveName)
+                                    or (meta and type(meta.nameDE) == "string" and meta.nameDE ~= "" and meta.nameDE)
                                     or ("Item #" .. tostring(iid))
                                 local qual = (meta and tonumber(meta.qual)) or 4
                                 local boss = (type(entry.boss) == "string" and entry.boss ~= "" and entry.boss) or defaultBoss or ""

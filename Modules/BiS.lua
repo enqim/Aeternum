@@ -195,13 +195,12 @@ end
 
 local function GearItemInfo(id)
     local meta = type(ns.BiSGearItems) == "table" and ns.BiSGearItems[id] or nil
-    local name = meta and meta.nameDE or nil
-    local qual = meta and meta.qual or nil
-    if not name or not qual then
-        local gName, _, gQual = SafeGetItemInfo(id)
-        name = name or gName
-        qual = qual or gQual
+    local gName, _, gQual = SafeGetItemInfo(id)
+    if not gName and C_Item and type(C_Item.GetItemNameByID) == "function" then
+        gName = C_Item.GetItemNameByID(id)
     end
+    local name = (type(gName) == "string" and gName ~= "" and gName) or (meta and meta.nameDE) or nil
+    local qual = gQual or (meta and meta.qual) or nil
     return name or ("ID " .. tostring(id)), qual
 end
 
