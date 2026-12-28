@@ -2333,7 +2333,8 @@ local function RefreshDetailView(raid)
 
     -- Kopf
     dv.allBtn:SetShown(kind ~= "G")
-    dv.title:SetText(raid.title .. (raid.st == "C" and "  |cffd96660AUSGESETZT|r" or ""))
+    local dvSuffix = raid.st == "C" and "  |cffd96660AUSGESETZT|r" or (raid.ts < Now() and "  |cff80e680LÄUFT|r" or "")
+    dv.title:SetText(raid.title .. dvSuffix)
     dv.when:SetText(DateStr(raid.ts))
     dv.by:SetText("Erstellt von " .. (raid.by or "?"))
     local infoText = raid.note or ""
@@ -2505,9 +2506,9 @@ end
 -- Alle kommenden Termine, der nächste oben. kind: Terminart (nil = alle, ohne Filter)
 local function UpcomingRaids(kind)
     local list = {}
-    local now = Now()
+    local cutoff = Now() - (K.ACTIVE_GRACE or 0)
     for _, r in pairs(Raids()) do
-        if r.st ~= "D" and r.ts >= now and (kind == nil or RaidMatches(r, kind)) then
+        if r.st ~= "D" and r.ts >= cutoff and (kind == nil or RaidMatches(r, kind)) then
             list[#list + 1] = r
         end
     end
@@ -2523,9 +2524,9 @@ end
 -- Anzahl der kommenden Termine je Terminart (ohne Filter)
 local function CountsByKind()
     local counts = { R = 0, D = 0, Q = 0, G = 0 }
-    local now = Now()
+    local cutoff = Now() - (K.ACTIVE_GRACE or 0)
     for _, r in pairs(Raids()) do
-        if r.st ~= "D" and r.ts >= now then
+        if r.st ~= "D" and r.ts >= cutoff then
             local k = KindOf(r)
             counts[k] = counts[k] + 1
         end
@@ -2590,6 +2591,8 @@ local function RefreshDetail()
         local title = raid.title
         if raid.st == "C" then
             title = title .. "  |cffd96660AUSGESETZT|r"
+        elseif raid.ts < Now() then
+            title = title .. "  |cff80e680LÄUFT|r"
         end
         card.title:SetText(title)
         ns.UI:SetActiveColor(card.title)
@@ -2761,9 +2764,339 @@ local function LayoutCalendar()
     end
 end
 
+local function RefreshCalSyncDialog()
+    local f = S.calSyncDialog
+    if not f or not f:IsShown() or f.refreshing then
+        return
+    end
+    f.refreshing = true
+    local own = OwnName()
+    local now = Now()
+    local list = {}
+    for _, r in pairs(Raids()) do
+        if type(r) == "table" and r.st == "A" and type(r.ts) == "number" and r.ts > now and CanManage(r, own) then
+            list[#list + 1] = r
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.ts ~= b.ts then
+            return a.ts < b.ts
+        end
+        return tostring(a.id or "") < tostring(b.id or "")
+    end)
+
+    local statuses = (RP.Cal and type(RP.Cal.GetStatuses) == "function") and RP.Cal.GetStatuses(list) or {}
+    local openCount, syncedCount, foundCount = 0, 0, 0
+    for i, r in ipairs(list) do
+        local row = f.rows[i]
+        if not row then
+            row = CreateFrame("Button", nil, f.scrollChild)
+            row:SetHeight(28)
+            row:RegisterForClicks("LeftButtonUp")
+            row.bg = row:CreateTexture(nil, "BACKGROUND")
+            row.bg:SetTexture(WHITE)
+            row.bg:SetAllPoints(row)
+            row.hl = row:CreateTexture(nil, "HIGHLIGHT")
+            row.hl:SetTexture(WHITE)
+            row.hl:SetVertexColor(0.66, 0.70, 0.58, 0.16)
+            row.hl:SetAllPoints(row)
+            row.sep = row:CreateTexture(nil, "ARTWORK")
+            row.sep:SetTexture(WHITE)
+            row.sep:SetVertexColor(0.55, 0.60, 0.52, 0.22)
+            row.sep:SetHeight(ns:PixelSize(row.sep))
+            row.sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+            row.sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+
+            row.icon = row:CreateTexture(nil, "ARTWORK")
+            row.icon:SetSize(16, 16)
+            row.icon:SetPoint("LEFT", row, "LEFT", 6, 0)
+
+            row.date = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+            row.date:SetPoint("LEFT", row, "LEFT", 28, 0)
+            row.date:SetWidth(104)
+            row.date:SetJustifyH("LEFT")
+            row.date:SetWordWrap(false)
+
+            row.kind = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+            row.kind:SetPoint("LEFT", row.date, "RIGHT", 4, 0)
+            row.kind:SetWidth(70)
+            row.kind:SetJustifyH("LEFT")
+            row.kind:SetWordWrap(false)
+
+            row.status = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+            row.status:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+            row.status:SetWidth(88)
+            row.status:SetJustifyH("RIGHT")
+            row.status:SetWordWrap(false)
+
+            row.title = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.title:SetPoint("LEFT", row.kind, "RIGHT", 4, 0)
+            row.title:SetPoint("RIGHT", row.status, "LEFT", -8, 0)
+            row.title:SetJustifyH("LEFT")
+            row.title:SetWordWrap(false)
+
+            row:SetScript("OnEnter", function(self)
+                local ev = self.raid
+                if not ev or not GameTooltip then
+                    return
+                end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(ev.title or "", 1, 0.82, 0.30)
+                GameTooltip:AddLine(DateStr(ev.ts), 0.90, 0.92, 0.86)
+                GameTooltip:AddLine((KIND_NAME[KindOf(ev)] or "Termin") .. " · Erstellt von " .. (ev.by or "?"), 0.72, 0.77, 0.63)
+                GameTooltip:AddLine(" ")
+                if self.calStatus == "synced" then
+                    GameTooltip:AddLine("Bereits im Ingame-Kalender abgeglichen.", 0.45, 0.90, 0.45, true)
+                    GameTooltip:AddLine("Klick: Anmeldungen jetzt abgleichen.", 0.75, 0.78, 0.70, true)
+                elseif self.calStatus == "found" then
+                    GameTooltip:AddLine("Im Ingame-Kalender bereits vorhanden (noch nicht lokal verknüpft).", 0.50, 0.82, 0.95, true)
+                    GameTooltip:AddLine("Klick: Mit Ingame-Kalender verknüpfen & Anmeldungen abgleichen.", 0.75, 0.78, 0.70, true)
+                else
+                    GameTooltip:AddLine("Noch nicht im Ingame-Kalender eingetragen.", 1, 0.82, 0.30, true)
+                    GameTooltip:AddLine("Klick: Als Gildenereignis im WoW-Kalender eintragen.", 0.75, 0.78, 0.70, true)
+                end
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function()
+                if GameTooltip then
+                    GameTooltip:Hide()
+                end
+            end)
+            row:SetScript("OnClick", function(self)
+                if not self.raidId or not RP.Cal or type(RP.Cal.SyncOne) ~= "function" then
+                    return
+                end
+                f.awaitingServer = true
+                RP.Cal.SyncOne(self.raidId, function()
+                    if S.calSyncDialog and S.calSyncDialog:IsShown() then
+                        RefreshCalSyncDialog()
+                    end
+                end)
+                RefreshCalSyncDialog()
+            end)
+
+            f.rows[i] = row
+        end
+
+        local calStatus = statuses[r.id] or "open"
+        row.raid = r
+        row.raidId = r.id
+        row.calStatus = calStatus
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", f.scrollChild, "TOPLEFT", 0, -(i - 1) * 28)
+        row:SetPoint("TOPRIGHT", f.scrollChild, "TOPRIGHT", 0, -(i - 1) * 28)
+        row.bg:SetVertexColor(0.66, 0.70, 0.58, (i % 2 == 0) and 0.05 or 0)
+        row.date:SetText(ShortDate(r.ts))
+        row.date:SetTextColor(0.85, 0.87, 0.82)
+        row.kind:SetText(KIND_NAME[KindOf(r)] or "")
+        row.kind:SetTextColor(0.72, 0.77, 0.63)
+        row.title:SetText(r.title or "")
+        row.title:SetTextColor(0.93, 0.94, 0.89)
+
+        if calStatus == "synced" then
+            syncedCount = syncedCount + 1
+            row.icon:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+            row.icon:SetVertexColor(1, 1, 1, 1)
+            row.status:SetText("Abgeglichen")
+            row.status:SetTextColor(0.45, 0.90, 0.45)
+        elseif calStatus == "found" then
+            foundCount = foundCount + 1
+            row.icon:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+            row.icon:SetVertexColor(0.65, 0.90, 1, 1)
+            row.status:SetText("Im Kalender")
+            row.status:SetTextColor(0.50, 0.82, 0.95)
+        else
+            openCount = openCount + 1
+            row.icon:SetTexture("Interface\\Buttons\\UI-PlusButton-Up")
+            row.icon:SetVertexColor(1, 0.82, 0.30, 1)
+            row.status:SetText("Offen")
+            row.status:SetTextColor(1, 0.82, 0.30)
+        end
+        row:Show()
+    end
+
+    for i = #list + 1, #f.rows do
+        f.rows[i]:Hide()
+        f.rows[i].raid = nil
+        f.rows[i].raidId = nil
+    end
+    f.scrollChild:SetHeight(math.max(1, #list * 28))
+    f.empty:SetShown(#list == 0)
+
+    if #list == 0 then
+        f.summary:SetText("")
+    elseif foundCount > 0 then
+        f.summary:SetText(string.format("|cffffd14d%d offen|r  ·  |cff80d1f2%d im Kalender|r  ·  |cff73e673%d abgeglichen|r", openCount, foundCount, syncedCount))
+    else
+        f.summary:SetText(string.format("|cffffd14d%d offen|r  ·  |cff73e673%d abgeglichen|r", openCount, syncedCount))
+    end
+    f.refreshing = false
+end
+
+function RP.OpenCalSync()
+    if not S.calSyncDialog then
+        local f = CreateFrame("Frame", "AeternumPlannerCalSyncDialog", UIParent)
+        f:SetSize(540, 420)
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+        f:SetFrameStrata("DIALOG")
+        f:SetFrameLevel(45)
+        f:EnableMouse(true)
+        f:SetMovable(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        MakePanelBackdrop(f, 0.06, 0.08, 0.07, 0.98)
+        if type(UISpecialFrames) == "table" then
+            table.insert(UISpecialFrames, "AeternumPlannerCalSyncDialog")
+        end
+
+        f.title = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+        f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -14)
+        f.title:SetText("Termine mit Ingame-Kalender synchronisieren")
+        ns.UI:SetActiveColor(f.title)
+
+        local closeBtn = MakeButton(f, "X", 24, 24)
+        closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -12)
+        closeBtn:SetLook("plain")
+        closeBtn:SetScript("OnClick", function()
+            f:Hide()
+        end)
+
+        f.hint = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        f.hint:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -38)
+        f.hint:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -38)
+        f.hint:SetJustifyH("LEFT")
+        f.hint:SetWordWrap(true)
+        f.hint:SetTextColor(0.75, 0.78, 0.70)
+        f.hint:SetText("Einzelklick überträgt einen Termin als Gildenereignis in den WoW-Kalender. Bereits abgeglichene Termine sind mit einem grünen Haken markiert.")
+
+        f.summary = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        f.summary:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -66)
+        f.summary:SetJustifyH("LEFT")
+
+        local hdr = CreateFrame("Frame", nil, f)
+        hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -84)
+        hdr:SetPoint("TOPRIGHT", f, "TOPRIGHT", -34, -84)
+        hdr:SetHeight(18)
+
+        local function HdrText(text, justify)
+            local fs = hdr:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+            fs:SetJustifyH(justify)
+            fs:SetWordWrap(false)
+            fs:SetTextColor(0.66, 0.70, 0.58)
+            fs:SetText(text)
+            return fs
+        end
+        local hIcon = HdrText("", "CENTER")
+        hIcon:SetPoint("LEFT", hdr, "LEFT", 0, 0)
+        hIcon:SetWidth(26)
+        local hDate = HdrText("Datum / Zeit", "LEFT")
+        hDate:SetPoint("LEFT", hdr, "LEFT", 28, 0)
+        hDate:SetWidth(104)
+        local hKind = HdrText("Art", "LEFT")
+        hKind:SetPoint("LEFT", hDate, "RIGHT", 4, 0)
+        hKind:SetWidth(70)
+        local hStatus = HdrText("Status", "RIGHT")
+        hStatus:SetPoint("RIGHT", hdr, "RIGHT", -6, 0)
+        hStatus:SetWidth(88)
+        local hTitle = HdrText("Termin", "LEFT")
+        hTitle:SetPoint("LEFT", hKind, "RIGHT", 4, 0)
+        hTitle:SetPoint("RIGHT", hStatus, "LEFT", -8, 0)
+
+        local hLine = f:CreateTexture(nil, "ARTWORK")
+        hLine:SetTexture(WHITE)
+        hLine:SetVertexColor(0.29, 0.33, 0.31, 0.85)
+        hLine:SetHeight(ns:PixelSize(hLine))
+        hLine:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -2)
+        hLine:SetPoint("TOPRIGHT", hdr, "BOTTOMRIGHT", 0, -2)
+
+        local scroll = CreateFrame("ScrollFrame", "AeternumPlannerCalSyncScroll", f, "UIPanelScrollFrameTemplate")
+        scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -106)
+        scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -34, 48)
+        scroll:EnableMouseWheel(true)
+        scroll:SetScript("OnMouseWheel", function(self, delta)
+            local cur = self:GetVerticalScroll() or 0
+            local maxS = self:GetVerticalScrollRange() or 0
+            self:SetVerticalScroll(math.max(0, math.min(maxS, cur - delta * 28 * 3)))
+        end)
+        f.scroll = scroll
+        f.scrollChild = CreateFrame("Frame", nil, scroll)
+        f.scrollChild:SetSize(492, 1)
+        scroll:SetScrollChild(f.scrollChild)
+        scroll:SetScript("OnSizeChanged", function(_, w)
+            if type(w) == "number" and w > 100 then
+                f.scrollChild:SetWidth(w)
+            end
+        end)
+
+        f.empty = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
+        f.empty:SetPoint("CENTER", f, "CENTER", 0, -10)
+        f.empty:SetWidth(360)
+        f.empty:SetText("Keine kommenden Termine vorhanden, die du synchronisieren darfst.")
+        f.empty:Hide()
+
+        f.refreshBtn = MakeButton(f, "Neu prüfen", 110, 26)
+        f.refreshBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 14, 12)
+        f.refreshBtn:SetLook("plain")
+        f.refreshBtn:SetScript("OnClick", function()
+            f.awaitingServer = true
+            if RP.Cal and type(RP.Cal.OpenServerCache) == "function" then
+                RP.Cal.OpenServerCache()
+            end
+            RefreshCalSyncDialog()
+        end)
+
+        f.closeFooterBtn = MakeButton(f, "Schließen", 110, 26)
+        f.closeFooterBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 12)
+        f.closeFooterBtn:SetScript("OnClick", function()
+            f:Hide()
+        end)
+
+        f.rows = {}
+        f.awaitingServer = false
+        f.refreshPending = false
+        f.refreshing = false
+        pcall(f.RegisterEvent, f, "CALENDAR_UPDATE_EVENT_LIST")
+        f:SetScript("OnEvent", function(self)
+            if not self:IsShown() or not self.awaitingServer or self.refreshPending then
+                return
+            end
+            if RP.Cal and type(RP.Cal.IsScanning) == "function" and RP.Cal.IsScanning() then
+                return
+            end
+            self.awaitingServer = false
+            self.refreshPending = true
+            if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                C_Timer.After(0.3, function()
+                    self.refreshPending = false
+                    if self:IsShown() then
+                        RefreshCalSyncDialog()
+                    end
+                end)
+            else
+                self.refreshPending = false
+                RefreshCalSyncDialog()
+            end
+        end)
+        f:Hide()
+        S.calSyncDialog = f
+    end
+
+    S.calSyncDialog.awaitingServer = true
+    if RP.Cal and type(RP.Cal.OpenServerCache) == "function" then
+        RP.Cal.OpenServerCache()
+    end
+    S.calSyncDialog:Show()
+    RefreshCalSyncDialog()
+end
+
 -- Menü: Zähler (kommende Termine) und gewählte Ansicht
 local function RefreshMenu()
     detail.newBtn:SetShown(IsMember(OwnName()))
+    if detail.syncCalBtn then
+        detail.syncCalBtn:SetShown(S.mode == "cal" and IsMember(OwnName()) and RP.Cal ~= nil and RP.Cal.Available())
+    end
     local canTeams = (I.CanViewTeams and I.CanViewTeams(OwnName())) or IsLeader(OwnName())
     if not canTeams and S.mode == "teams" then
         S.mode = "R"
@@ -2811,6 +3144,9 @@ RefreshAll = function()
         return -- noch im Aufbau oder nicht sichtbar
     end
     RefreshMenu()
+    if S.calSyncDialog and S.calSyncDialog:IsShown() then
+        RefreshCalSyncDialog()
+    end
     local showCal = S.mode == "cal"
     local showTeams = S.mode == "teams"
     S.calView:SetShown(showCal)
@@ -2932,6 +3268,15 @@ local function Build(parent)
     detail.newBtn:SetScript("OnClick", function()
         OpenEdit(nil, KIND_NAME[S.mode] and S.mode or "R")
     end)
+    detail.syncCalBtn = MakeButton(m, "Termine synchronisieren", K.MENU_W, 34)
+    detail.syncCalBtn:SetPoint("BOTTOMLEFT", detail.newBtn, "TOPLEFT", 0, 6)
+    detail.syncCalBtn.label:SetFontObject("AeternumGameFontNormal")
+    detail.syncCalBtn:SetLook("plain")
+    detail.syncCalBtn:SetScript("OnClick", function()
+        RP.OpenCalSync()
+    end)
+    SetTip(detail.syncCalBtn, "Termine synchronisieren", "Öffnet die Übersicht deiner kommenden Termine zum Abgleich mit dem WoW-Ingame-Kalender.")
+    detail.syncCalBtn:Hide()
 
     -- Inhaltsbereich rechts neben dem Menü
     local area = CreateFrame("Frame", nil, parent)
@@ -3041,8 +3386,9 @@ local function Build(parent)
         board.dropR = ns.UI:CreateDropdown(lv, 290, "Alle Raids", nil, function()
             -- Raidname mit Größe, rechts die Anzahl kommender Termine
             local counts = {}
+            local cutoff = Now() - (K.ACTIVE_GRACE or 0)
             for _, r in pairs(Raids()) do
-                if r.st ~= "D" and r.ts >= Now() and KindOf(r) == "R" then
+                if r.st ~= "D" and r.ts >= cutoff and KindOf(r) == "R" then
                     counts[r.title] = (counts[r.title] or 0) + 1
                 end
             end

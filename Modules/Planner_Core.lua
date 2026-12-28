@@ -40,6 +40,7 @@ K.HOUR_INTERVAL = 3600       -- ... stündlich ...
 K.SOON_WINDOW = 1800         -- ... in den letzten 30 Minuten ...
 K.SOON_INTERVAL = 600        -- ... alle 10 Minuten
 K.KEEP_AFTER = 2 * 86400     -- Raids bleiben bis 2 Tage nach dem Termin
+K.ACTIVE_GRACE = 2 * 3600    -- laufende Termine bleiben 2 Stunden nach Startzeit in den Listen sichtbar
 K.MAX_RAIDS = 40
 K.MAX_SIGNUPS = 120
 K.TITLE_MAX = 30
@@ -2192,6 +2193,12 @@ do
     -- WoW-Status -> Planer: 1 Zugesagt, 3 Bestätigt, 5 Warteposition, 6 Angemeldet -> Y; 8 Vorläufig -> V; 2 Abgelehnt, 4 Nicht dabei -> N
     local MAP = { [1] = "Y", [3] = "Y", [5] = "Y", [6] = "Y", [8] = "V", [2] = "N", [4] = "N" }
     local jobs, running = {}, false
+    local justAdded = {}
+    local scanning = false
+
+    function Cal.IsScanning()
+        return scanning
+    end
 
     local function Store()
         local d = DB()
@@ -2260,9 +2267,14 @@ do
     local function Find(title, ts)
         local d = Parts(ts)
         local hit, best
+        scanning = true
         pcall(function()
             local before = C_Calendar.GetMonthInfo and C_Calendar.GetMonthInfo(0)
-            C_Calendar.SetAbsMonth(d.month, d.year)
+            local switched = false
+            if not before or before.month ~= d.month or before.year ~= d.year then
+                C_Calendar.SetAbsMonth(d.month, d.year)
+                switched = true
+            end
             for day = math.max(1, d.day - 1), math.min(DaysInMonth(d.year, d.month), d.day + 1) do
                 for i = 1, (C_Calendar.GetNumDayEvents(0, day) or 0) do
                     local ev = C_Calendar.GetDayEvent(0, day, i)
@@ -2277,10 +2289,11 @@ do
                     end
                 end
             end
-            if before and before.month and before.year then
+            if switched and before and before.month and before.year then
                 C_Calendar.SetAbsMonth(before.month, before.year)
             end
         end)
+        scanning = false
         return hit
     end
 
@@ -2291,7 +2304,8 @@ do
             C_Calendar.CreateGuildSignUpEvent()
             C_Calendar.EventSetTitle(ns:TruncateUTF8(raid.title, 30))
             if C_Calendar.EventSetDescription then
-                C_Calendar.EventSetDescription("Angelegt mit Aeternum. Anmeldung hier oder im Addon.")
+                local desc = (raid.note and raid.note ~= "") and (raid.note .. " (Angelegt mit Aeternum)") or "Angelegt mit Aeternum. Anmeldung hier oder im Addon."
+                C_Calendar.EventSetDescription(desc)
             end
             if C_Calendar.EventSetType then
                 C_Calendar.EventSetType(kind == "R" and 0 or (kind == "D" and 1 or 4))
@@ -2489,6 +2503,151 @@ do
                 Read(id, done)
             end)
         end
+    end
+
+    function Cal.OpenServerCache()
+        if not Cal.Available() or not C_Calendar.OpenCalendar then
+            return
+        end
+        if InCombatLockdown and InCombatLockdown() then
+            return
+        end
+        if CalendarFrame and CalendarFrame.IsShown and CalendarFrame:IsShown() then
+            return
+        end
+        pcall(C_Calendar.OpenCalendar)
+    end
+
+    -- Status eines Termins im Vergleich zum WoW-Ingame-Kalender:
+    -- "synced" (vorhanden & lokal verknüpft) | "found" (im Kalender vorhanden, noch nicht verknüpft) | "open" | "unavailable"
+    function Cal.GetStatus(raid)
+        if not raid or not Cal.Available() then
+            return "unavailable", nil
+        end
+        local hit = Find(raid.title, raid.ts)
+        local linked = Cal.IsOn(raid.id)
+        local recent = justAdded[raid.id] and (Now() - justAdded[raid.id] <= 15)
+        if (hit or recent) and linked then
+            return "synced", hit
+        end
+        if hit then
+            return "found", hit
+        end
+        return "open", nil
+    end
+
+    -- Gebündelte Statusabfrage für mehrere Termine: schaltet jeden Monat höchstens einmal um
+    -- und unterdrückt Rekursion über scanning = true.
+    function Cal.GetStatuses(raidsList)
+        local statuses = {}
+        if not Cal.Available() or type(raidsList) ~= "table" or #raidsList == 0 then
+            return statuses
+        end
+        local byMonth = {}
+        local monthOrder = {}
+        for _, raid in ipairs(raidsList) do
+            if type(raid) == "table" and type(raid.ts) == "number" and raid.id then
+                local d = Parts(raid.ts)
+                local mk = d.year * 100 + d.month
+                if not byMonth[mk] then
+                    byMonth[mk] = { year = d.year, month = d.month, items = {} }
+                    monthOrder[#monthOrder + 1] = mk
+                end
+                byMonth[mk].items[#byMonth[mk].items + 1] = { raid = raid, d = d }
+            end
+        end
+        table.sort(monthOrder)
+        local now = Now()
+        scanning = true
+        pcall(function()
+            local before = C_Calendar.GetMonthInfo and C_Calendar.GetMonthInfo(0)
+            local curMonth = before and before.month or nil
+            local curYear = before and before.year or nil
+            for _, mk in ipairs(monthOrder) do
+                local bucket = byMonth[mk]
+                if curMonth ~= bucket.month or curYear ~= bucket.year then
+                    C_Calendar.SetAbsMonth(bucket.month, bucket.year)
+                    curMonth, curYear = bucket.month, bucket.year
+                end
+                local maxDay = DaysInMonth(bucket.year, bucket.month)
+                for _, entry in ipairs(bucket.items) do
+                    local raid = entry.raid
+                    local d = entry.d
+                    local hit, best = false, nil
+                    for day = math.max(1, d.day - 1), math.min(maxDay, d.day + 1) do
+                        for i = 1, (C_Calendar.GetNumDayEvents(0, day) or 0) do
+                            local ev = C_Calendar.GetDayEvent(0, day, i)
+                            if ev and ev.title and not IGNORE[ev.calendarType or ""] and not (ev.sequenceIndex and ev.sequenceIndex > 1)
+                                and SameTitle(ev.title, raid.title) then
+                                local st = ev.startTime
+                                local diff = math.abs(MakeTs(bucket.year, bucket.month, day, st and st.hour or 0, st and st.minute or 0) - raid.ts)
+                                if diff <= 3 * 3600 and (not best or diff < best) then
+                                    best = diff
+                                    hit = true
+                                end
+                            end
+                        end
+                    end
+                    local linked = Cal.IsOn(raid.id)
+                    local recent = justAdded[raid.id] and (now - justAdded[raid.id] <= 15)
+                    if (hit or recent) and linked then
+                        statuses[raid.id] = "synced"
+                    elseif hit then
+                        statuses[raid.id] = "found"
+                    else
+                        statuses[raid.id] = "open"
+                    end
+                end
+            end
+            if before and before.month and before.year and (curMonth ~= before.month or curYear ~= before.year) then
+                C_Calendar.SetAbsMonth(before.month, before.year)
+            end
+        end)
+        scanning = false
+        for _, raid in ipairs(raidsList) do
+            if type(raid) == "table" and raid.id and not statuses[raid.id] then
+                local linked = Cal.IsOn(raid.id)
+                local recent = justAdded[raid.id] and (now - justAdded[raid.id] <= 15)
+                statuses[raid.id] = (recent and linked) and "synced" or "open"
+            end
+        end
+        return statuses
+    end
+
+    -- Einzelnen Termin per direktem Klick (Hardware-Event) mit dem Ingame-Kalender abgleichen.
+    -- Rückgabe: "added" | "linked" | "error" | nil
+    function Cal.SyncOne(id, onDone)
+        local raid = Raids()[id]
+        if not raid or not Cal.Available() or raid.st ~= "A" or raid.ts <= Now() or not CanManage(raid, OwnName()) then
+            return nil
+        end
+        local hit = Find(raid.title, raid.ts)
+        if hit then
+            Store()[id] = Store()[id] or { seen = {} }
+            Run(function(done)
+                Read(id, function()
+                    if type(onDone) == "function" then
+                        pcall(onDone, "linked")
+                    end
+                    done()
+                end)
+            end)
+            Say("Termin „" .. raid.title .. "“ ist im Ingame-Kalender vorhanden – Verknüpfung & Anmeldungs-Abgleich gestartet.")
+            return "linked"
+        end
+        local ok = Add(raid)
+        if ok then
+            Store()[id] = { seen = {} }
+            justAdded[id] = Now()
+            Say("Termin „" .. raid.title .. "“ im Ingame-Kalender eingetragen.")
+            C_Timer.After(0.8, function()
+                if type(onDone) == "function" then
+                    pcall(onDone, "added")
+                end
+            end)
+            return "added"
+        end
+        return "error"
     end
 
     -- startet erst nach der Gildenprüfung (RP:Init)
