@@ -52,6 +52,8 @@ local layoutFilters
 local classFilter = nil
 local rankFilter = nil
 local roleFilter = nil
+local keyFilter = nil
+local keyDropdown
 local sortKey = nil
 local sortAsc = true
 local sortButtons = {}
@@ -464,7 +466,8 @@ local function ComputeLayout(availWidth)
     local twinkLvlW = 38
     local twinkDotReserve = 18
     local raidW = 60
-    local gaps = 44 + raidW + 6
+    local keyW = 68
+    local gaps = 44 + raidW + 6 + keyW + 6
 
     local flex = math.max(300, w - mainX - lvlW - countW - twinkLvlW - twinkDotReserve - gaps)
     local mainW = math.floor(flex * 0.25)
@@ -478,7 +481,8 @@ local function ComputeLayout(availWidth)
     local roleX = rankX + rankW + 6
     local discordX = roleX + roleW + 6
     local raidX = discordX + discordW + 6
-    local countX = raidX + raidW + 6
+    local keyX = raidX + raidW + 6
+    local countX = keyX + keyW + 6
     local twinkLvlX = countX + countW + 8
     local twinkDotX = twinkLvlX + twinkLvlW + 6
     local twinkTextX = twinkDotX + twinkDotReserve
@@ -497,6 +501,8 @@ local function ComputeLayout(availWidth)
         discordW = discordW,
         raidX = raidX,
         raidW = raidW,
+        keyX = keyX,
+        keyW = keyW,
         countX = countX,
         countW = countW,
         twinkLvlX = twinkLvlX,
@@ -543,6 +549,7 @@ local function UpdateHeaderLayout(layout)
     PositionRoleInfo()
     Place(headerCols.discord, layout.discordX, layout.discordW)
     Place(headerCols.raid, layout.raidX, layout.raidW)
+    Place(headerCols.keys, layout.keyX, layout.keyW)
     Place(headerCols.count, layout.countX, layout.countW)
     Place(headerCols.twinkLvl, layout.twinkLvlX, layout.twinkLvlW)
     Place(headerCols.twink, layout.twinkDotX, layout.twinkW + 18)
@@ -611,6 +618,22 @@ local function ClearRaidCells(row)
     end
 end
 
+local function ClearKeyCell(row)
+    row.keyChar = nil
+    if row.keyText then
+        row.keyText:SetText("")
+    end
+    if row.keyIcon then
+        row.keyIcon:Hide()
+    end
+    if row.lockIcon then
+        row.lockIcon:Hide()
+    end
+    if row.keyBtn then
+        row.keyBtn:Hide()
+    end
+end
+
 local function ApplyRowLayout(row, layout)
     row.mainText:ClearAllPoints()
     row.mainText:SetPoint("LEFT", row, "LEFT", layout.mainX, 0)
@@ -639,6 +662,10 @@ local function ApplyRowLayout(row, layout)
     row.raidBtn:ClearAllPoints()
     row.raidBtn:SetPoint("LEFT", row, "LEFT", layout.raidX + 4, 0)
     row.raidBtn:SetSize(34, 30)
+
+    row.keyBtn:ClearAllPoints()
+    row.keyBtn:SetPoint("LEFT", row, "LEFT", layout.keyX, 0)
+    row.keyBtn:SetSize(layout.keyW, ROW_HEIGHT - 2)
 
     row.countText:ClearAllPoints()
     row.countText:SetPoint("LEFT", row, "LEFT", layout.countX, 0)
@@ -735,6 +762,68 @@ local function GetOrCreateRow(index)
             onClick(row, button)
         end
     end)
+
+    -- Schlüssel-Spalte (nur Main): Anzahl + Schlüssel-Icon + ggf. Schlossknacken-Icon + Mouseover-Tooltip
+    row.keyBtn = CreateFrame("Frame", nil, row)
+    row.keyBtn:SetSize(68, ROW_HEIGHT - 2)
+    row.keyBtn:EnableMouse(true)
+
+    row.keyText = row.keyBtn:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    row.keyText:SetPoint("LEFT", row.keyBtn, "LEFT", 0, 0)
+    row.keyText:SetJustifyH("LEFT")
+    row.keyText:SetWordWrap(false)
+
+    row.keyIcon = row.keyBtn:CreateTexture(nil, "ARTWORK")
+    row.keyIcon:SetSize(14, 14)
+    row.keyIcon:SetTexture((ns.Keys and ns.Keys.ICON_KEY) or "Interface\\Icons\\INV_Misc_Key_14")
+    row.keyIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    row.keyIcon:Hide()
+
+    row.lockIcon = row.keyBtn:CreateTexture(nil, "ARTWORK")
+    row.lockIcon:SetSize(14, 14)
+    row.lockIcon:SetTexture((ns.Keys and ns.Keys.ICON_LOCKPICK) or "Interface\\Icons\\Spell_Nature_MoonKey")
+    row.lockIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    row.lockIcon:Hide()
+
+    row.keyBtn:SetScript("OnEnter", function(self)
+        local charName = row.keyChar
+        if not charName or not GameTooltip or not ns.Keys then
+            return
+        end
+        local info = ns.Keys:GetOwnedKeys(charName)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("Schlüssel – " .. charName, 1, 0.82, 0.30)
+        if not info.hasRecord then
+            GameTooltip:AddLine("Noch keine Schlüsseldaten synchronisiert.", 0.64, 0.67, 0.60, true)
+        else
+            if #info.owned > 0 then
+                for _, def in ipairs(info.owned) do
+                    GameTooltip:AddDoubleLine(def.name, def.instance, 0.87, 0.89, 0.83, 0.66, 0.70, 0.58)
+                end
+            else
+                GameTooltip:AddLine("Keine Schlüssel vorhanden.", 0.64, 0.67, 0.60)
+            end
+            if info.lockpick and info.lockpick > 0 then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(string.format("Schlossknacken (Schurke): %d", info.lockpick), 1.00, 0.96, 0.41)
+                if #info.lockpickDoors > 0 then
+                    for _, def in ipairs(info.lockpickDoors) do
+                        GameTooltip:AddDoubleLine(def.instance, string.format("ab %d", def.lockpick), 0.87, 0.89, 0.83, 0.55, 0.85, 0.55)
+                    end
+                else
+                    GameTooltip:AddLine("Noch keine Instanztür knackbar (ab 150).", 0.64, 0.67, 0.60)
+                end
+            end
+        end
+        GameTooltip:Show()
+    end)
+    row.keyBtn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    row.keyBtn:Hide()
 
     -- Raid-Symbol: Klick klappt darunter die Raid-Fortschrittszeile auf, Rechtsklick öffnet Details
     row.raidBtn = CreateFrame("Button", nil, row)
@@ -1424,6 +1513,14 @@ local function CollectFilteredProfiles()
         return false
     end
 
+    local function KeyMatches(item)
+        if not keyFilter or not ns.Keys then
+            return true
+        end
+        local ok = ns.Keys:HasKey(item.main, keyFilter, true)
+        return ok == true
+    end
+
     local levelFilter = maxLevelOnly or (ownRangeOnly and ownLevel ~= nil)
     for _, item in ipairs(items) do
         if (not onlineOnly or item.isOnline)
@@ -1433,6 +1530,7 @@ local function CollectFilteredProfiles()
             and (not classFilter or ClassMatches(item))
             and (not rankFilter or RankMatches(item))
             and (not roleFilter or RoleMatches(item))
+            and KeyMatches(item)
             and (needle == "" or item.searchText:find(needle, 1, true) ~= nil) then
             results[#results + 1] = item
         end
@@ -1460,6 +1558,16 @@ local function CollectFilteredProfiles()
                 end
                 local n = ns.RaidProgress:CountBosses(chars)
                 return n > 0 and n or nil
+            elseif sortKey == "keys" then
+                if not ns.Keys then
+                    return nil
+                end
+                local cnt = ns.Keys:GetKeyCount(item.main)
+                if cnt == nil then
+                    return nil
+                end
+                local lp = ns.Keys:GetLockpicking(item.main) or 0
+                return cnt * 1000 + lp
             elseif sortKey == "count" then
                 return #item.twinkList
             elseif sortKey == "twinkLvl" then
@@ -1709,6 +1817,7 @@ local function HasActiveFilters()
         or classFilter ~= nil
         or rankFilter ~= nil
         or roleFilter ~= nil
+        or keyFilter ~= nil
 end
 
 RefreshList = function(resetScroll)
@@ -1738,6 +1847,8 @@ RefreshList = function(resetScroll)
         tostring(classFilter),
         tostring(rankFilter),
         tostring(roleFilter),
+        tostring(keyFilter),
+        tostring(ns.Keys and ns.Keys:GetRevision() or 0),
         tostring(sortKey) .. (sortAsc and "a" or "d"),
         layout.availWidth,
     }, "|")
@@ -1814,6 +1925,7 @@ RefreshList = function(resetScroll)
             row.addonHit:Hide()
             row.addonChars = nil
             ClearRaidCells(row)
+            ClearKeyCell(row)
             row.levelText:SetText("")
             if d.twink and type(d.twink.rank) == "string" and d.twink.rank ~= "" then
                 row.rankText:SetText(d.twink.rank)
@@ -1885,6 +1997,59 @@ RefreshList = function(resetScroll)
                 ClearRaidCells(row)
             end
 
+            if ns.Keys then
+                row.keyChar = item.main
+                local rec = ns.Keys:GetRecord(item.main)
+                row.keyBtn:Show()
+                if rec then
+                    local cnt = ns.Keys:GetKeyCount(item.main) or 0
+                    local lp = ns.Keys:GetLockpicking(item.main) or 0
+                    local matchMode = nil
+                    if keyFilter then
+                        local _, m = ns.Keys:HasKey(item.main, keyFilter, true)
+                        matchMode = m
+                    end
+                    local nextX = 0
+                    if cnt > 0 then
+                        row.keyText:SetText(tostring(cnt))
+                        row.keyText:SetTextColor(0.92, 0.94, 0.88)
+                        nextX = (cnt >= 10) and 18 or 11
+                        row.keyIcon:ClearAllPoints()
+                        row.keyIcon:SetPoint("LEFT", row.keyBtn, "LEFT", nextX, 0)
+                        row.keyIcon:Show()
+                        nextX = nextX + 17
+                    elseif lp > 0 then
+                        row.keyText:SetText("")
+                        row.keyIcon:Hide()
+                    else
+                        row.keyText:SetText("0")
+                        row.keyText:SetTextColor(0.55, 0.59, 0.50)
+                        row.keyIcon:Hide()
+                    end
+                    if lp > 0 then
+                        row.lockIcon:ClearAllPoints()
+                        row.lockIcon:SetPoint("LEFT", row.keyBtn, "LEFT", nextX, 0)
+                        row.lockIcon:SetAlpha((matchMode == "lockpick") and 1 or 0.9)
+                        row.lockIcon:Show()
+                        if matchMode == "lockpick" and cnt == 0 then
+                            row.keyText:SetText(tostring(lp))
+                            row.keyText:SetTextColor(1.00, 0.96, 0.41)
+                            row.lockIcon:ClearAllPoints()
+                            row.lockIcon:SetPoint("LEFT", row.keyBtn, "LEFT", 25, 0)
+                        end
+                    else
+                        row.lockIcon:Hide()
+                    end
+                else
+                    row.keyText:SetText("-")
+                    row.keyText:SetTextColor(0.55, 0.59, 0.50)
+                    row.keyIcon:Hide()
+                    row.lockIcon:Hide()
+                end
+            else
+                ClearKeyCell(row)
+            end
+
             row.levelText:SetText(item.level and tostring(item.level) or "-")
             row.levelText:SetTextColor(0.87, 0.89, 0.83)
 
@@ -1919,8 +2084,7 @@ RefreshList = function(resetScroll)
 
             local twinkCount = #item.twinkList
             if twinkCount > 0 then
-                local marker = d.expanded and "[-]" or "[+]"
-                row.countText:SetText(string.format("%d %s", twinkCount, marker))
+                row.countText:SetText(tostring(twinkCount))
                 row.countText:SetTextColor(0.66, 0.70, 0.58)
             else
                 row.countText:SetText("-")
@@ -1948,6 +2112,7 @@ RefreshList = function(resetScroll)
         rowPool[i].raidAccent:Hide()
         rowPool[i].raidTopLine:Hide()
         ClearRaidCells(rowPool[i])
+        ClearKeyCell(rowPool[i])
         rowPool[i]:Hide()
     end
 
@@ -2628,7 +2793,7 @@ local function Build(parent)
 
     classFilter = ns:GetFilterString("members", "class")
     do
-        local valid = { main = true, lvl = true, rank = true, role = true, discord = true, raid = true, count = true, twinkLvl = true, twink = true }
+        local valid = { main = true, lvl = true, rank = true, role = true, discord = true, raid = true, keys = true, count = true, twinkLvl = true, twink = true }
         local saved = ns:GetFilterString("members", "sortKey")
         sortKey = (saved and valid[saved]) and saved or nil
         sortAsc = ns:GetFilter("members", "sortAsc", true)
@@ -2681,6 +2846,19 @@ local function Build(parent)
     end)
     filterItems[#filterItems + 1] = { kind = "dropdown", frame = roleDropdown }
 
+    keyFilter = ns:GetFilterString("members", "key")
+    if keyFilter and not (ns.Keys and ns.Keys:GetDef(keyFilter)) then
+        keyFilter = nil
+    end
+    keyDropdown = ns.UI:CreateDropdown(parent, 168, "Alle Schlüssel", keyFilter, function()
+        return ns.Keys and ns.Keys:GetDropdownOptions() or {}
+    end, function(key)
+        keyFilter = key
+        ns:SetFilterString("members", "key", key)
+        RefreshList(true)
+    end, false, 14)
+    filterItems[#filterItems + 1] = { kind = "dropdown", frame = keyDropdown }
+
     local function ResetAllFilters()
         searchQuery = ""
         searchBox:SetText("")
@@ -2695,13 +2873,17 @@ local function Build(parent)
                 end
             end
         end
-        classFilter, rankFilter, roleFilter = nil, nil, nil
+        classFilter, rankFilter, roleFilter, keyFilter = nil, nil, nil, nil
         ns:SetFilterString("members", "class", nil)
         ns:SetFilterString("members", "rank", nil)
         ns:SetFilterString("members", "role", nil)
+        ns:SetFilterString("members", "key", nil)
         classDropdown:SetValue(nil)
         rankDropdown:SetValue(nil)
         roleDropdown:SetValue(nil)
+        if keyDropdown then
+            keyDropdown:SetValue(nil)
+        end
         RefreshList(true)
     end
 
@@ -2839,6 +3021,7 @@ local function Build(parent)
 
     headerCols = {
         raid = HeaderText("Raids"),
+        keys = HeaderText("Schlüssel"),
         roleInfo = roleInfoBtn,
         main = HeaderText("Main"),
         addonBtn = addonHeaderBtn,
@@ -2852,7 +3035,7 @@ local function Build(parent)
     }
 
     local SORT_LABELS = {
-        main = "Main", lvl = "Lvl", rank = "Rang", role = "Rolle", discord = "Discord", raid = "Raids",
+        main = "Main", lvl = "Lvl", rank = "Rang", role = "Rolle", discord = "Discord", raid = "Raids", keys = "Schlüssel",
         count = "Twinks", twinkLvl = "Lvl", twink = "Twink",
     }
     local function UpdateSortLabels()
@@ -2948,6 +3131,15 @@ local function Build(parent)
         end)
     end
 
+    if ns.Keys and type(ns.Keys.RegisterOnChange) == "function" then
+        ns.Keys:RegisterOnChange(function()
+            if not (rootFrame and rootFrame:IsVisible()) then
+                return
+            end
+            RefreshList(false)
+        end)
+    end
+
     ns:RegisterUIReset(function()
         searchQuery = ""
         searchBox:SetText("")
@@ -2959,10 +3151,13 @@ local function Build(parent)
                 item.frame:SetChecked(false)
             end
         end
-        classFilter, rankFilter, roleFilter = nil, nil, nil
+        classFilter, rankFilter, roleFilter, keyFilter = nil, nil, nil, nil
         classDropdown:SetValue(nil)
         rankDropdown:SetValue(nil)
         roleDropdown:SetValue(nil)
+        if keyDropdown then
+            keyDropdown:SetValue(nil)
+        end
         sortKey, sortAsc = nil, true
         expandedId, expandedRaidId = nil, nil
         UpdateSortLabels()

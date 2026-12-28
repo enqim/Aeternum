@@ -70,6 +70,32 @@ local function BuildBlocks(sub)
         return blocks
     end
 
+    if sub == "keys" then
+        local K = ns.Keys
+        local maxPts = (K and tonumber(K.MAX_POINTS)) or 22
+        local maxKeys = (K and tonumber(K.MAX_KEYS)) or 13
+        Head("Schlüsselmeister")
+        Text(string.format("Bewertet alle tatsächlich besessenen Instanz- und Raid-Schlüssel eines Charakters gewichtet nach Kategorie. Maximal sind %d Punkte (%d Schlüssel) erreichbar.", maxPts, maxKeys))
+        Head("Punkteverteilung")
+        local rows = {}
+        if K and type(K.LIST) == "table" then
+            for _, def in ipairs(K.LIST) do
+                rows[#rows + 1] = { def.name, tostring(def.points or 1), def.instance .. " (" .. def.category .. ")" }
+            end
+        end
+        blocks[#blocks + 1] = {
+            kind = "table",
+            header = { "Schlüssel", "Punkte", "Instanz (Kategorie)" },
+            rows = rows,
+        }
+        Head("Schurken-Schlossknacken")
+        Text("Schlossknacken zählt beim Schlüsselmeister nicht zur Punktzahl, damit keine Klasse einen unfairen Vorteil erhält. Der Skill wird in der Tabelle und im Tooltip lediglich informativ angezeigt.")
+        Head("Erfassung & Abgleich")
+        Text("Gezählt werden Schlüssel in Taschen, im Schlüsselbund, angelegt sowie in der Bank (werden beim Öffnen der Bank automatisch gespeichert). Jeder Charakter wird für sich gewertet.")
+        Text("Die Addons gleichen den Schlüsselbestand nach dem Login und bei Änderungen automatisch über den Gildenkanal ab (nur Gildenmitglieder mit aktuellem Aeternum-Addon). Bei Punktgleichstand entscheidet die höhere Schlüsselanzahl.")
+        return blocks
+    end
+
     local group = string.format("mind. %d Gildenmitglieder in der Gruppe", R.openWorldMinGuild)
 
     Head("Gildenscore")

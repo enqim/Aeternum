@@ -1262,6 +1262,7 @@ local SUB_DESCRIPTIONS = {
     guild = "Punkte für gemeinsame Aktivitäten: Bosse (Dungeons, Raids), Elites, Rares, Quests und Schlachtfelder, je Charakter.",
     raid = "Boss-Kills in Schlachtzügen mit mindestens 80 % Gildenmitgliedern, je Charakter.",
     chest = "Geplünderte Schatztruhen in der offenen Welt und in Dungeons, je Charakter.",
+    keys = "Gesammelte Instanz- und Raid-Schlüssel je Charakter (gewichtet nach Kategorie, max. 22 Punkte). Schurken-Schlossknacken zählt nicht zur Wertung.",
     gearscore = "Aktueller BiS-Readiness-Score (0–10.000) je Charakter für die aktuelle Raid-Phase: Phase 1 (T1), live über das Addon abgeglichen.",
 }
 
@@ -1269,10 +1270,12 @@ local SUBS = {
     { key = "guild", label = "Gildenscore", width = 120 },
     { key = "raid", label = "Raidscore", width = 110 },
     { key = "chest", label = "Schatzjäger", width = 120 },
+    { key = "keys", label = "Schlüsselmeister", width = 134 },
     { key = "gearscore", label = "GearScore", width = 110 },
 }
 
 local gearUI = { classFilter = nil, rowPool = {}, rowCount = 0 }
+local keyUI = { classFilter = nil, rowPool = {}, rowCount = 0 }
 
 local function StyleTabLike(btn, active)
     if active then
@@ -1872,6 +1875,382 @@ local function BuildGearPanel(parent)
     gearUI.emptyText:Hide()
 end
 
+local function RefreshKeyPanel()
+    if not keyUI.frame then
+        return
+    end
+    if keyUI.classDropdown then
+        keyUI.classDropdown:SetValue(keyUI.classFilter)
+    end
+
+    local K = ns.Keys
+    if K and type(K.RefreshOwn) == "function" then
+        K:RefreshOwn()
+    end
+    local maxPts = (K and tonumber(K.MAX_POINTS)) or 22
+    local maxKeys = (K and tonumber(K.MAX_KEYS)) or 13
+    if keyUI.title then
+        keyUI.title:SetText(string.format("Gewichtete Schlüsselwertung (max. %d Punkte · %d Schlüssel)", maxPts, maxKeys))
+    end
+
+    local records = (K and type(K.GetAllRecords) == "function") and K:GetAllRecords() or {}
+    local map = BuildCharMap()
+    local rows = {}
+
+    for name, rec in pairs(records) do
+        local item = map[name]
+        if item and type(rec) == "table" then
+            local pts, cnt = 0, 0
+            if K and type(K.GetScoreFromMask) == "function" then
+                pts, cnt = K:GetScoreFromMask(tonumber(rec.mask) or 0)
+            end
+            local cls = item.class
+            local lp = (cls == "ROGUE") and (tonumber(rec.lp) or 0) or 0
+            if cnt > 0 and (not keyUI.classFilter or cls == keyUI.classFilter) then
+                rows[#rows + 1] = {
+                    name = name,
+                    class = cls,
+                    isOnline = item.isOnline,
+                    points = pts,
+                    count = cnt,
+                    lp = lp,
+                    updatedAt = tonumber(rec.updatedAt) or 0,
+                }
+            end
+        end
+    end
+
+    table.sort(rows, function(a, b)
+        if a.points ~= b.points then
+            return a.points > b.points
+        end
+        if a.count ~= b.count then
+            return a.count > b.count
+        end
+        return ns:LowerUTF8(a.name) < ns:LowerUTF8(b.name)
+    end)
+
+    keyUI.rowCount = #rows
+
+    local today = type(date) == "function" and date("%Y-%m-%d", Now()) or ""
+    local yesterday = type(date) == "function" and date("%Y-%m-%d", Now() - 86400) or ""
+    local function ShortAge(ts)
+        if not ts or ts <= 0 or type(date) ~= "function" then
+            return "–"
+        end
+        local day = date("%Y-%m-%d", ts)
+        if day == today then
+            return "heute"
+        elseif day == yesterday then
+            return "gestern"
+        end
+        return date("%d.%m.", ts)
+    end
+
+    local function ClassDisplay(token)
+        local names = _G.LOCALIZED_CLASS_NAMES_MALE
+        if type(names) == "table" and token and names[token] then
+            return names[token]
+        end
+        return token or ""
+    end
+
+    local keyIconTex = (K and K.ICON_KEY) or "Interface\\Icons\\INV_Misc_Key_14"
+    local lpIconTex = (K and K.ICON_LOCKPICK) or "Interface\\Icons\\Spell_Nature_MoonKey"
+
+    local place, prevPts, prevCnt = 0, nil, nil
+    for idx, entry in ipairs(rows) do
+        if entry.points ~= prevPts or entry.count ~= prevCnt then
+            place = place + 1
+            prevPts = entry.points
+            prevCnt = entry.count
+        end
+        local row = keyUI.rowPool[idx]
+        if not row then
+            row = CreateFrame("Button", nil, keyUI.scrollChild)
+            row:SetHeight(ROW_HEIGHT)
+
+            row.bg = row:CreateTexture(nil, "BACKGROUND")
+            row.bg:SetTexture(WHITE)
+            row.bg:SetAllPoints(row)
+            row.bg:SetVertexColor(0.66, 0.70, 0.58, 0)
+
+            row.hl = row:CreateTexture(nil, "HIGHLIGHT")
+            row.hl:SetTexture(WHITE)
+            row.hl:SetVertexColor(0.66, 0.70, 0.58, 0.14)
+            row.hl:SetAllPoints(row)
+
+            row.sep = row:CreateTexture(nil, "ARTWORK")
+            row.sep:SetTexture(WHITE)
+            row.sep:SetVertexColor(0.55, 0.60, 0.52, 0.28)
+            row.sep:SetHeight(ns:PixelSize(row.sep))
+            row.sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+            row.sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+
+            row.rankText = row:CreateFontString(nil, "OVERLAY", "AeternumGameFontNormal")
+            row.rankText:SetPoint("LEFT", row, "LEFT", 4, 0)
+            row.rankText:SetWidth(28)
+            row.rankText:SetJustifyH("CENTER")
+
+            row.coin = row:CreateTexture(nil, "ARTWORK")
+            row.coin:SetSize(20, 20)
+            row.coin:SetPoint("CENTER", row.rankText, "CENTER", 0, 0)
+            row.coin:Hide()
+
+            row.ageText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+            row.ageText:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+            row.ageText:SetWidth(66)
+            row.ageText:SetJustifyH("RIGHT")
+
+            row.pointsText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.pointsText:SetPoint("RIGHT", row.ageText, "LEFT", -8, 0)
+            row.pointsText:SetWidth(76)
+            row.pointsText:SetJustifyH("RIGHT")
+
+            row.lpText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.lpText:SetPoint("RIGHT", row.pointsText, "LEFT", -8, 0)
+            row.lpText:SetWidth(104)
+            row.lpText:SetJustifyH("CENTER")
+
+            row.keysText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.keysText:SetPoint("RIGHT", row.lpText, "LEFT", -8, 0)
+            row.keysText:SetWidth(78)
+            row.keysText:SetJustifyH("CENTER")
+
+            row.nameText = row:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+            row.nameText:SetPoint("LEFT", row.rankText, "RIGHT", 6, 0)
+            row.nameText:SetPoint("RIGHT", row.keysText, "LEFT", -8, 0)
+            row.nameText:SetJustifyH("LEFT")
+            row.nameText:SetWordWrap(false)
+
+            row:SetScript("OnEnter", function(self)
+                local d = self.keyEntry
+                if not d or not GameTooltip then
+                    return
+                end
+                local KM = ns.Keys
+                local mPts = (KM and tonumber(KM.MAX_POINTS)) or 22
+                local mKeys = (KM and tonumber(KM.MAX_KEYS)) or 13
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                local cr, cg, cb = ns:GetClassColor(d.class, nil, 0.93, 0.94, 0.89)
+                GameTooltip:AddLine(d.name, cr, cg, cb)
+                GameTooltip:AddLine(ClassDisplay(d.class), 0.75, 0.78, 0.70)
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddDoubleLine("Punkte:", string.format("%d / %d", d.points, mPts), 0.85, 0.87, 0.82, 1, 0.82, 0.25)
+                GameTooltip:AddDoubleLine("Schlüssel:", string.format("%d / %d", d.count, mKeys), 0.85, 0.87, 0.82, 0.90, 0.92, 0.86)
+                local info = (KM and type(KM.GetOwnedKeys) == "function") and KM:GetOwnedKeys(d.name) or nil
+                if info and info.owned and #info.owned > 0 then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine("Besessene Schlüssel:", 0.66, 0.70, 0.58)
+                    for _, def in ipairs(info.owned) do
+                        GameTooltip:AddDoubleLine(def.name .. " (" .. def.short .. ")", string.format("+%d Pkt", def.points or 1), 0.90, 0.92, 0.86, 0.95, 0.82, 0.35)
+                    end
+                end
+                if d.lp > 0 then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddDoubleLine("Schlossknacken (informativ):", tostring(d.lp), 0.85, 0.87, 0.82, 0.95, 0.78, 0.35)
+                    GameTooltip:AddLine("Zählt nicht zur Schlüsselmeister-Wertung.", 0.55, 0.59, 0.50)
+                    if info and info.lockpickDoors and #info.lockpickDoors > 0 then
+                        local names = {}
+                        for _, def in ipairs(info.lockpickDoors) do
+                            names[#names + 1] = def.short
+                        end
+                        GameTooltip:AddLine("Knackbar: " .. table.concat(names, ", "), 0.75, 0.78, 0.70, true)
+                    end
+                end
+                if d.updatedAt > 0 and type(date) == "function" then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine("Stand: " .. date("%d.%m.%Y %H:%M", d.updatedAt), 0.55, 0.59, 0.50)
+                end
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function()
+                if GameTooltip then
+                    GameTooltip:Hide()
+                end
+            end)
+
+            keyUI.rowPool[idx] = row
+        end
+
+        row.keyEntry = entry
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", keyUI.scrollChild, "TOPLEFT", 0, -(idx - 1) * ROW_HEIGHT)
+        row:SetPoint("TOPRIGHT", keyUI.scrollChild, "TOPRIGHT", 0, -(idx - 1) * ROW_HEIGHT)
+
+        row.rankText:SetText(tostring(place))
+        local coin = COIN_TEXTURES[place]
+        if coin then
+            row.coin:SetTexture(coin)
+            row.coin:Show()
+            row.rankText:SetTextColor(0.12, 0.08, 0.02)
+        else
+            row.coin:Hide()
+            row.rankText:SetTextColor(0.55, 0.59, 0.50)
+        end
+
+        local cr, cg, cb = ns:GetClassColor(entry.class, nil, 0.87, 0.89, 0.83)
+        row.nameText:SetText(entry.name)
+        row.nameText:SetTextColor(cr, cg, cb)
+        row.nameText:SetAlpha(entry.isOnline and 1 or 0.6)
+
+        row.keysText:SetText(string.format("|T%s:14:14:0:0:64:64:4:60:4:60|t %d / %d", keyIconTex, entry.count, maxKeys))
+        row.keysText:SetTextColor(0.90, 0.92, 0.86)
+
+        if entry.lp > 0 then
+            row.lpText:SetText(string.format("|T%s:14:14:0:0:64:64:4:60:4:60|t %d", lpIconTex, entry.lp))
+            row.lpText:SetTextColor(0.95, 0.78, 0.35)
+        else
+            row.lpText:SetText("–")
+            row.lpText:SetTextColor(0.55, 0.59, 0.50)
+        end
+
+        row.pointsText:SetText(string.format("%d / %d", entry.points, maxPts))
+        local ratio = maxPts > 0 and (entry.points / maxPts) or 0
+        if ratio >= 0.75 then
+            row.pointsText:SetTextColor(1, 0.82, 0.25)
+        elseif ratio >= 0.40 then
+            row.pointsText:SetTextColor(0.50, 0.88, 0.45)
+        else
+            row.pointsText:SetTextColor(0.87, 0.89, 0.83)
+        end
+
+        row.ageText:SetText(ShortAge(entry.updatedAt))
+        row.ageText:SetTextColor(0.55, 0.59, 0.50)
+        row.bg:SetVertexColor(0.66, 0.70, 0.58, (idx % 2 == 0) and 0.05 or 0)
+        row:Show()
+    end
+
+    for i = #rows + 1, #keyUI.rowPool do
+        keyUI.rowPool[i]:Hide()
+    end
+    keyUI.scrollChild:SetHeight(math.max(1, #rows * ROW_HEIGHT))
+    keyUI.emptyText:SetShown(#rows == 0)
+end
+
+local function BuildKeyPanel(parent)
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    local frame = CreateFrame("Frame", nil, parent, template)
+    frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -72)
+    frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 22)
+    if type(frame.SetBackdrop) == "function" then
+        frame:SetBackdrop({
+            bgFile = WHITE,
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        frame:SetBackdropColor(0.09, 0.11, 0.10, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(frame, 0.09, 0.11, 0.10)
+        frame:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+    frame:Hide()
+    keyUI.frame = frame
+
+    local maxPts = (ns.Keys and tonumber(ns.Keys.MAX_POINTS)) or 22
+    local maxKeys = (ns.Keys and tonumber(ns.Keys.MAX_KEYS)) or 13
+    local title = frame:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    title:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -12)
+    title:SetTextColor(0.93, 0.94, 0.89)
+    title:SetText(string.format("Gewichtete Schlüsselwertung (max. %d Punkte · %d Schlüssel)", maxPts, maxKeys))
+    keyUI.title = title
+
+    local function ClassOptions()
+        local tokens = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID" }
+        local names = _G.LOCALIZED_CLASS_NAMES_MALE
+        local list = {}
+        for _, tok in ipairs(tokens) do
+            local lbl = (type(names) == "table" and names[tok]) or tok
+            local r, g, b = ns:GetClassColor(tok, nil, 0.87, 0.89, 0.83)
+            list[#list + 1] = { key = tok, label = lbl, r = r, g = g, b = b }
+        end
+        table.sort(list, function(a, b)
+            return ns:LowerUTF8(a.label) < ns:LowerUTF8(b.label)
+        end)
+        return list
+    end
+    keyUI.classDropdown = ns.UI:CreateDropdown(frame, 150, "Alle Klassen", nil, ClassOptions, function(key)
+        keyUI.classFilter = key
+        RefreshKeyPanel()
+    end)
+    keyUI.classDropdown:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -10, -7)
+
+    local HEADER_TOP = -38
+    local header = CreateFrame("Frame", nil, frame)
+    header:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, HEADER_TOP)
+    header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, HEADER_TOP)
+    header:SetHeight(20)
+
+    local function HeaderText(text, justify)
+        local fs = header:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+        fs:SetJustifyH(justify)
+        fs:SetWordWrap(false)
+        fs:SetText(text)
+        fs:SetTextColor(0.66, 0.70, 0.58)
+        return fs
+    end
+
+    local rankH = HeaderText("#", "CENTER")
+    rankH:SetPoint("LEFT", header, "LEFT", 4, 0)
+    rankH:SetWidth(28)
+
+    local ageH = HeaderText("Stand", "RIGHT")
+    ageH:SetPoint("RIGHT", header, "RIGHT", -6, 0)
+    ageH:SetWidth(66)
+
+    local ptsH = HeaderText("Punkte", "RIGHT")
+    ptsH:SetPoint("RIGHT", ageH, "LEFT", -8, 0)
+    ptsH:SetWidth(76)
+
+    local lpH = HeaderText("Schlossknacken", "CENTER")
+    lpH:SetPoint("RIGHT", ptsH, "LEFT", -8, 0)
+    lpH:SetWidth(104)
+
+    local keysH = HeaderText("Schlüssel", "CENTER")
+    keysH:SetPoint("RIGHT", lpH, "LEFT", -8, 0)
+    keysH:SetWidth(78)
+
+    local nameH = HeaderText("Charakter", "LEFT")
+    nameH:SetPoint("LEFT", rankH, "RIGHT", 6, 0)
+    nameH:SetPoint("RIGHT", keysH, "LEFT", -8, 0)
+
+    local line = frame:CreateTexture(nil, "ARTWORK")
+    line:SetTexture(WHITE)
+    line:SetVertexColor(0.29, 0.33, 0.31, 0.75)
+    line:SetHeight(ns:PixelSize(line))
+    line:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -1)
+    line:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -1)
+
+    local scroll = CreateFrame("ScrollFrame", "AeternumScoreboardKeyScroll", frame, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, HEADER_TOP - 23)
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, 6)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local current = self:GetVerticalScroll() or 0
+        local maxScroll = self:GetVerticalScrollRange() or 0
+        local nextScroll = current - (delta * ROW_HEIGHT * 3)
+        if nextScroll < 0 then
+            nextScroll = 0
+        elseif nextScroll > maxScroll then
+            nextScroll = maxScroll
+        end
+        self:SetVerticalScroll(nextScroll)
+    end)
+    keyUI.scrollFrame = scroll
+
+    keyUI.scrollChild = CreateFrame("Frame", nil, scroll)
+    keyUI.scrollChild:SetSize(800, 1)
+    scroll:SetScrollChild(keyUI.scrollChild)
+
+    keyUI.emptyText = frame:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
+    keyUI.emptyText:SetPoint("CENTER", frame, "CENTER", -10, -10)
+    keyUI.emptyText:SetWidth(300)
+    keyUI.emptyText:SetText("Noch keine Schlüssel-Daten empfangen.")
+    keyUI.emptyText:Hide()
+end
+
 local function RefreshList()
     if not rootFrame then
         return
@@ -1883,9 +2262,11 @@ local function RefreshList()
         SB.Info.Refresh()
     end
     local isGS = (state.sub == "gearscore")
+    local isKeys = (state.sub == "keys")
+    local isMulti = (not isGS and not isKeys)
     for _, panel in ipairs(panels) do
-        panel.frame:SetShown(not isGS)
-        if not isGS then
+        panel.frame:SetShown(isMulti)
+        if isMulti then
             RefreshPanel(panel)
         end
     end
@@ -1895,11 +2276,19 @@ local function RefreshList()
             RefreshGearPanel()
         end
     end
+    if keyUI.frame then
+        keyUI.frame:SetShown(isKeys)
+        if isKeys then
+            RefreshKeyPanel()
+        end
+    end
     descText:SetText(SUB_DESCRIPTIONS[state.sub] or "")
     if state.sub == "raid" then
         noteText:SetText("Gezählte Raid-Bosskills je Charakter (live über das Addon erfasst).")
     elseif state.sub == "chest" then
         noteText:SetText("Geplünderte Schatztruhen je Charakter, gezählt wie in AchievementsClassic.")
+    elseif isKeys then
+        noteText:SetText("Gewertet werden nur tatsächlich besessene Schlüssel (Taschen, Schlüsselbund, angelegt & Bank). Mauszeiger über eine Zeile zeigt Details.")
     elseif isGS then
         noteText:SetText("Bewertet nach aktueller Raid-Phase: Phase 1 (T1). Zeigt Gildenmitglieder mit aktuellem Aeternum-Addon.")
     else
@@ -1908,6 +2297,8 @@ local function RefreshList()
     if ns.UI and type(ns.UI.SetHeaderStats) == "function" then
         if isGS then
             ns.UI:SetHeaderStats("scoreboard", string.format("Spieler mit GearScore: %d", gearUI.rowCount or 0))
+        elseif isKeys then
+            ns.UI:SetHeaderStats("scoreboard", string.format("Spieler mit Schlüsseln: %d", keyUI.rowCount or 0))
         else
             local total = panels[3]
             local label = (state.sub == "raid" and "Spieler mit Kills") or (state.sub == "chest" and "Spieler mit Truhen") or "Spieler mit Punkten"
@@ -1930,6 +2321,9 @@ local function LayoutPanels()
     end
     if gearUI.scrollChild then
         gearUI.scrollChild:SetWidth(math.max(1, currentRootWidth - 34))
+    end
+    if keyUI.scrollChild then
+        keyUI.scrollChild:SetWidth(math.max(1, currentRootWidth - 34))
     end
 end
 
@@ -2073,7 +2467,7 @@ local function Build(parent)
     end
 
     local savedSub = ns:GetFilterString("scoreboard", "sub")
-    if savedSub == "guild" or savedSub == "raid" or savedSub == "chest" or savedSub == "gearscore" then
+    if savedSub == "guild" or savedSub == "raid" or savedSub == "chest" or savedSub == "keys" or savedSub == "gearscore" then
         state.sub = savedSub
     end
 
@@ -2082,6 +2476,7 @@ local function Build(parent)
     end
 
     BuildGearPanel(parent)
+    BuildKeyPanel(parent)
 
     if SB.Info then
         SB.Info.Build(parent, function() return state.sub end)
@@ -2132,11 +2527,19 @@ local function Build(parent)
             end
         end)
     end
+    if ns.Keys and type(ns.Keys.RegisterOnChange) == "function" then
+        ns.Keys:RegisterOnChange(function()
+            if rootFrame and rootFrame:IsVisible() and state.sub == "keys" then
+                RefreshList()
+            end
+        end)
+    end
 
     if type(ns.RegisterUIReset) == "function" then
         ns:RegisterUIReset(function()
             state.sub = "guild"
             gearUI.classFilter = nil
+            keyUI.classFilter = nil
             for _, panel in ipairs(panels) do
                 panel.expanded = nil
             end

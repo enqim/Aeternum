@@ -27,6 +27,7 @@ lua\BiS_Enchants.lua
 lua\BiS_Consumables.lua
 lua\BiS_Gear.lua
 lua\BiS_Score.lua
+lua\Keys.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua

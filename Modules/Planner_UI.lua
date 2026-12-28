@@ -1380,6 +1380,11 @@ local function GetCard(i)
     card.me:SetWordWrap(false)
 
     card.me:SetPoint("RIGHT", card, "RIGHT", -10, 0)
+    card.keyWarn = card:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    card.keyWarn:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -56)
+    card.keyWarn:SetJustifyH("RIGHT")
+    card.keyWarn:SetWordWrap(false)
+    card.keyWarn:Hide()
 
     -- Hervorgehobene BiS-Gear-Box unten in der Raid-Ankündigung (nur bei Treffern sichtbar)
     card.bisBox = CreateFrame("Button", nil, card)
@@ -1674,6 +1679,41 @@ local function StopDrag()
     end
 end
 
+local function RequiredKeyFor(raid)
+    if not raid or KindOf(raid) == "G" then
+        return nil
+    end
+    if not (ns.Keys and type(ns.Keys.GetRequiredPersonalKey) == "function") then
+        return nil
+    end
+    return ns.Keys:GetRequiredPersonalKey(raid.title)
+end
+
+local function CountMissingKeys(raid, roles)
+    local reqKey = RequiredKeyFor(raid)
+    if not reqKey or not (ns.Keys and type(ns.Keys.GetPersonalKeyStatus) == "function") then
+        return nil, 0, 0, 0
+    end
+    local missing, unknown, total = 0, 0, 0
+    if roles then
+        for _, role in ipairs(ROLE_ORDER) do
+            local list = roles[role]
+            if list then
+                for _, name in ipairs(list) do
+                    total = total + 1
+                    local ks = ns.Keys:GetPersonalKeyStatus(name, reqKey.key)
+                    if ks == "missing" then
+                        missing = missing + 1
+                    elseif ks == "unknown" then
+                        unknown = unknown + 1
+                    end
+                end
+            end
+        end
+    end
+    return reqKey, missing, unknown, total
+end
+
 local function NewSlot(parent)
     local sf = CreateFrame("Button", nil, parent)
     sf:SetHeight(K.SLOT_H - 2)
@@ -1694,8 +1734,33 @@ local function NewSlot(parent)
     sf.dot:SetSize(8, 8)
     sf.dot:SetPoint("RIGHT", sf, "RIGHT", -6, 0)
     sf.dot:Hide()
+    sf.keyWarn = CreateFrame("Frame", nil, sf)
+    sf.keyWarn:SetSize(14, 14)
+    sf.keyWarn:SetPoint("RIGHT", sf, "RIGHT", -5, 0)
+    sf.keyIcon = sf.keyWarn:CreateTexture(nil, "ARTWORK")
+    sf.keyIcon:SetAllPoints(sf.keyWarn)
+    sf.keyIcon:SetTexture(ns.Keys and ns.Keys.ICON_KEY or "Interface\\Icons\\INV_Misc_Key_14")
+    sf.keyIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    sf.keySlashBg = sf.keyWarn:CreateTexture(nil, "OVERLAY", nil, 1)
+    sf.keySlashBg:SetSize(18, 4)
+    sf.keySlashBg:SetTexture(WHITE)
+    sf.keySlashBg:SetPoint("CENTER", sf.keyWarn, "CENTER", 0, 0)
+    sf.keySlashBg:SetVertexColor(0, 0, 0, 0.80)
+    sf.keySlash = sf.keyWarn:CreateTexture(nil, "OVERLAY", nil, 2)
+    sf.keySlash:SetSize(18, 2)
+    sf.keySlash:SetTexture(WHITE)
+    sf.keySlash:SetPoint("CENTER", sf.keyWarn, "CENTER", 0, 0)
+    local rotOk = pcall(sf.keySlash.SetRotation, sf.keySlash, math.rad(45))
+    if rotOk then
+        pcall(sf.keySlashBg.SetRotation, sf.keySlashBg, math.rad(45))
+    else
+        sf.keySlashBg:Hide()
+        sf.keySlash:SetSize(14, 14)
+        sf.keySlash:SetTexture("Interface\\RaidFrame\\ReadyCheck-NotReady")
+    end
+    sf.keyWarn:Hide()
     sf:SetScript("OnEnter", function(self)
-        if (self.state or self.ext) and GameTooltip then
+        if (self.state or self.ext or self.keyStatus == "missing" or self.keyStatus == "unknown") and GameTooltip then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:ClearLines()
             GameTooltip:AddLine(self.name or "", 1, 0.82, 0.30)
@@ -1704,6 +1769,17 @@ local function NewSlot(parent)
             end
             if self.state then
                 GameTooltip:AddLine(self.state == "in" and "In deiner Gruppe" or (self.state == "pending" and "Eingeladen, noch nicht beigetreten" or (self.state == "missing" and "Nicht gefunden: nicht online oder Name falsch geschrieben" or "Nicht in deiner Gruppe")), 0.9, 0.9, 0.9, true)
+            end
+            if self.reqKey then
+                if self.keyStatus == "missing" then
+                    GameTooltip:AddLine("Fehlt: " .. self.reqKey.name, 0.95, 0.35, 0.32, true)
+                    GameTooltip:AddLine(self.reqKeyKind == "D" and "Schlüssel muss noch bis Dungeonbeginn erhalten werden." or "Schlüssel muss noch bis Raidbeginn erhalten werden.", 0.95, 0.78, 0.45, true)
+                elseif self.keyStatus == "unknown" then
+                    GameTooltip:AddLine(self.reqKey.name .. ": Status unbekannt", 0.95, 0.72, 0.30, true)
+                    GameTooltip:AddLine("Keine Schlüsseldaten synchronisiert (kein Addon oder veraltete Version) – bis Beginn prüfen.", 0.75, 0.78, 0.70, true)
+                elseif self.keyStatus == "have" then
+                    GameTooltip:AddLine(self.reqKey.name .. ": vorhanden", 0.45, 0.90, 0.45, true)
+                end
             end
             GameTooltip:Show()
         end
@@ -1762,12 +1838,51 @@ local function FillSlot(sf, p, index, x, y, w, roster, parent)
             sf.dot:SetVertexColor(0.85, 0.40, 0.38, 1)
         end
         sf.dot:SetShown(sf.state ~= nil)
+        local raid = SelectedRaid()
+        local reqKey = RequiredKeyFor(raid)
+        if reqKey and ns.Keys and type(ns.Keys.GetPersonalKeyStatus) == "function" then
+            local ks = ns.Keys:GetPersonalKeyStatus(p.name, reqKey.key)
+            sf.reqKey, sf.reqKeyKind, sf.keyStatus = reqKey, KindOf(raid), ks
+            if ks == "missing" then
+                pcall(sf.keyIcon.SetDesaturated, sf.keyIcon, true)
+                sf.keyIcon:SetVertexColor(0.85, 0.85, 0.85, 0.95)
+                sf.keySlash:SetVertexColor(0.95, 0.24, 0.22, 1)
+                sf.keyWarn:SetAlpha(1)
+                sf.keyWarn:Show()
+            elseif ks == "unknown" then
+                pcall(sf.keyIcon.SetDesaturated, sf.keyIcon, true)
+                sf.keyIcon:SetVertexColor(0.72, 0.72, 0.72, 0.82)
+                sf.keySlash:SetVertexColor(0.95, 0.68, 0.24, 0.92)
+                sf.keyWarn:SetAlpha(0.85)
+                sf.keyWarn:Show()
+            else
+                sf.keyWarn:Hide()
+            end
+        else
+            sf.reqKey, sf.reqKeyKind, sf.keyStatus = nil, nil, nil
+            sf.keyWarn:Hide()
+        end
+        local dotShown = sf.dot:IsShown()
+        local keyShown = sf.keyWarn:IsShown()
+        if keyShown then
+            sf.keyWarn:ClearAllPoints()
+            sf.keyWarn:SetPoint("RIGHT", sf, "RIGHT", dotShown and -18 or -5, 0)
+        end
+        sf.text:ClearAllPoints()
+        sf.text:SetPoint("LEFT", sf.icon, "RIGHT", 6, 0)
+        local rightPad = (dotShown and keyShown and -35) or (keyShown and -22) or (dotShown and -18) or -6
+        sf.text:SetPoint("RIGHT", sf, "RIGHT", rightPad, 0)
     else
         sf.state = nil
         sf.ext = nil
+        sf.reqKey, sf.reqKeyKind, sf.keyStatus = nil, nil, nil
         sf.dot:Hide()
+        sf.keyWarn:Hide()
         sf.name, sf.role = nil, nil
         sf.icon:Hide()
+        sf.text:ClearAllPoints()
+        sf.text:SetPoint("LEFT", sf.icon, "RIGHT", 6, 0)
+        sf.text:SetPoint("RIGHT", sf, "RIGHT", -6, 0)
         sf.text:SetText("frei")
         sf.text:SetTextColor(0.40, 0.43, 0.40)
         sf.bg:SetVertexColor(0.09, 0.11, 0.10, 1)
@@ -1969,6 +2084,10 @@ function LW.Fill(key, players, roster)
         slots[i]:Hide()
         slots[i].name = nil
         slots[i].state = nil
+        slots[i].keyStatus = nil
+        slots[i].reqKey = nil
+        slots[i].reqKeyKind = nil
+        slots[i].keyWarn:Hide()
     end
     f.content:SetHeight(math.max(30, math.ceil(n / cols) * K.SLOT_H + 8))
 end
@@ -2188,6 +2307,10 @@ local function LayoutBody(raid, width, canManage, roles, wait, declined, roster,
     for i = slotsUsed + 1, #S.slotFrames do
         S.slotFrames[i]:Hide()
         S.slotFrames[i].name = nil
+        S.slotFrames[i].keyStatus = nil
+        S.slotFrames[i].reqKey = nil
+        S.slotFrames[i].reqKeyKind = nil
+        S.slotFrames[i].keyWarn:Hide()
     end
     detail.body:SetHeight(math.max(1, y + 8))
 end
@@ -2213,7 +2336,27 @@ local function RefreshDetailView(raid)
     dv.title:SetText(raid.title .. (raid.st == "C" and "  |cffd96660AUSGESETZT|r" or ""))
     dv.when:SetText(DateStr(raid.ts))
     dv.by:SetText("Erstellt von " .. (raid.by or "?"))
-    dv.info:SetText(raid.note or "")
+    local infoText = raid.note or ""
+    local reqKey, missCount, unkCount, totalConfirmed = CountMissingKeys(raid, roles)
+    if reqKey then
+        local keyNote
+        if missCount > 0 or unkCount > 0 then
+            local kParts = {}
+            if missCount > 0 then
+                kParts[#kParts + 1] = string.format("|cfff25c54%s fehlt: %d|r", reqKey.name, missCount)
+            end
+            if unkCount > 0 then
+                kParts[#kParts + 1] = string.format("|cfff2b34dUnbestätigt: %d|r", unkCount)
+            end
+            keyNote = table.concat(kParts, " · ")
+        elseif totalConfirmed > 0 then
+            keyNote = "|cff73e673" .. reqKey.name .. ": alle vorhanden|r"
+        end
+        if keyNote then
+            infoText = infoText ~= "" and (infoText .. "  ·  " .. keyNote) or keyNote
+        end
+    end
+    dv.info:SetText(infoText)
     if S.needRole[raid.id] and canRespond and not RoleFor(raid) then
         dv.me:SetText("Bitte unten eine Rolle wählen.")
         dv.me:SetTextColor(0.90, 0.45, 0.40)
@@ -2496,6 +2639,24 @@ local function RefreshDetail()
         else
             card.me:SetText("Keine Anmeldung vorgesehen")
             card.me:SetTextColor(0.55, 0.59, 0.50)
+        end
+
+        local reqKey, missCount, unkCount = CountMissingKeys(raid, roles)
+        card.me:ClearAllPoints()
+        card.me:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -56)
+        if reqKey and (missCount > 0 or unkCount > 0) then
+            if missCount > 0 and unkCount > 0 then
+                card.keyWarn:SetText(string.format("|cfff25c54%s fehlt: %d|r |cfff2b34d(+%d ?)|r", reqKey.name, missCount, unkCount))
+            elseif missCount > 0 then
+                card.keyWarn:SetText(string.format("|cfff25c54%s fehlt: %d|r", reqKey.name, missCount))
+            else
+                card.keyWarn:SetText(string.format("|cfff2b34d%s unbestätigt: %d|r", reqKey.name, unkCount))
+            end
+            card.keyWarn:Show()
+            card.me:SetPoint("RIGHT", card.keyWarn, "LEFT", -8, 0)
+        else
+            card.keyWarn:Hide()
+            card.me:SetPoint("RIGHT", card, "RIGHT", -10, 0)
         end
 
         local cardH = K.CARD_H
@@ -3193,6 +3354,13 @@ local function Build(parent)
     end)
     if ns.BiSScore and type(ns.BiSScore.RegisterOnChange) == "function" then
         ns.BiSScore:RegisterOnChange(function()
+            if S.rootFrame and S.rootFrame:IsShown() then
+                RefreshAll()
+            end
+        end)
+    end
+    if ns.Keys and type(ns.Keys.RegisterOnChange) == "function" then
+        ns.Keys:RegisterOnChange(function()
             if S.rootFrame and S.rootFrame:IsShown() then
                 RefreshAll()
             end
