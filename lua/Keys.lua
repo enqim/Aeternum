@@ -150,7 +150,14 @@ local function OwnKey()
 end
 
 local function IsOwnGuildMember()
-    return ns and type(ns.IsInGuildSafe) == "function" and ns:IsInGuildSafe()
+    if type(GetGuildInfo) == "function" then
+        local ok, guildName = pcall(GetGuildInfo, "player")
+        if ok and guildName == ns.GUILD_NAME then
+            return true
+        end
+    end
+    local key = OwnKey()
+    return key ~= nil and ns and type(ns.IsGuildMember) == "function" and ns:IsGuildMember(key) == true
 end
 
 local function GetStore()
@@ -494,17 +501,6 @@ local function SerializeKey(name, rec)
     }, "|")
 end
 
-local function SendOwnKeysNow()
-    if not ns.Sync or not IsOwnGuildMember() then
-        return
-    end
-    local own = OwnKey()
-    local rec = own and K:GetRecord(own) or nil
-    if rec then
-        ns.Sync:Enqueue(SerializeKey(own, rec), "GUILD")
-    end
-end
-
 local function SaveOwnKeys(force)
     local own = OwnKey()
     local store = GetStore()
@@ -536,6 +532,20 @@ local function SaveOwnKeys(force)
     return true
 end
 
+local function SendOwnKeysNow()
+    if not ns.Sync or not IsOwnGuildMember() then
+        return
+    end
+    local own = OwnKey()
+    if own and not K:GetRecord(own) then
+        SaveOwnKeys(true)
+    end
+    local rec = own and K:GetRecord(own) or nil
+    if rec then
+        ns.Sync:Enqueue(SerializeKey(own, rec), "GUILD")
+    end
+end
+
 -- ---------------------------------------------------------------------------
 -- Gilden-Sync (KEY / KHELLO / KHAVE / KREQ)
 
@@ -558,8 +568,12 @@ local function PurgeNonMembers()
 end
 
 local function HandleKey(parts)
-    local name = parts[2]
-    if type(name) ~= "string" or name == "" or #name > 48 or not (ns and ns:IsGuildMember(name)) then
+    local rawName = parts[2]
+    if type(rawName) ~= "string" or rawName == "" or #rawName > 48 then
+        return
+    end
+    local name = (ns and type(ns.ResolveGuildMemberName) == "function" and ns:ResolveGuildMemberName(rawName)) or rawName
+    if not (ns and ns:IsGuildMember(name)) then
         return
     end
     local own = OwnKey()
