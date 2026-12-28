@@ -16,6 +16,7 @@ lua\Nameplates.lua
 Data.lua
 Blizzdata.lua
 DiscordImport.lua
+ChronicleMeta.lua
 lua\NPCs.lua
 lua\RaidProgress.lua
 lua\Chests.lua
@@ -28,6 +29,7 @@ lua\BiS_Consumables.lua
 lua\BiS_Gear.lua
 lua\BiS_Score.lua
 lua\Keys.lua
+lua\Chronicle.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
@@ -46,4 +48,5 @@ Modules\Statistics.lua
 Modules\Scoreboard.lua
 Modules\Scoreboard_Info.lua
 Modules\Achievements.lua
+Modules\Chronicle.lua
 Modules\Settings.lua

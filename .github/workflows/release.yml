@@ -40,6 +40,20 @@ jobs:
           fi
           echo "DiscordImport.lua placeholder verified ($SIZE bytes)."
 
+      - name: Verify ChronicleMeta.lua placeholder
+        shell: bash
+        run: |
+          if [[ ! -f "ChronicleMeta.lua" ]]; then
+            echo "ERROR: ChronicleMeta.lua placeholder missing."
+            exit 1
+          fi
+          SIZE=$(wc -c < "ChronicleMeta.lua")
+          if [[ "$SIZE" -gt 512 ]] || grep -qE 'ns\.ChronicleMeta|archivedUntil' "ChronicleMeta.lua"; then
+            echo "ERROR: Real ChronicleMeta data detected in repository ($SIZE bytes)!"
+            exit 1
+          fi
+          echo "ChronicleMeta.lua placeholder verified ($SIZE bytes)."
+
       - name: Guard data-only push on main
         id: guard
         if: github.ref == 'refs/heads/main'

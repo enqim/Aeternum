@@ -733,6 +733,15 @@ local function OnEncounterEnd(encounterID, _, _, _, success)
                     AddPoints(name, "raid", R.points.raid, 1, nil, true)
                 end
             end
+            if ns.Chronicle and type(ns.Chronicle.OnRaidBossKill) == "function" then
+                local cNames = { me }
+                for _, nm in ipairs(names) do
+                    if nm ~= me then
+                        cNames[#cNames + 1] = nm
+                    end
+                end
+                pcall(ns.Chronicle.OnRaidBossKill, ns.Chronicle, encounterID, info, cNames)
+            end
             ns:NotifySyncUpdated()
         end
     elseif instanceType == "party" then

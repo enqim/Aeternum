@@ -1,0 +1,2 @@
+-- Lokale Chronik-Quittung (von WoW-Bridge nach Firestore-Commit erzeugt).
+-- Platzhalter im Git-Repo; lokale Daten werden per --skip-worktree geschuetzt.

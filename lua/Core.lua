@@ -499,9 +499,26 @@ local function RegisterSlashCommands()
             elseif DEFAULT_CHAT_FRAME then
                 DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r Sync-Modul nicht verfügbar.")
             end
+        elseif cmd == "chronik" or cmd:sub(1, 8) == "chronik " then
+            local raw = (msg or ""):match("^%s*(.-)%s*$") or ""
+            local text = cmd:sub(1, 8) == "chronik " and (raw:match("^%S+%s+(.+)$") or "") or ""
+            if text ~= "" then
+                if ns.Chronicle and type(ns.Chronicle.AddManualEvent) == "function" then
+                    local ok, info = ns.Chronicle:AddManualEvent(text)
+                    if DEFAULT_CHAT_FRAME then
+                        if ok then
+                            DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r Chronik-Eintrag hinzugefügt: " .. tostring(info))
+                        else
+                            DEFAULT_CHAT_FRAME:AddMessage("|cffff5555Aeternum:|r " .. tostring(info))
+                        end
+                    end
+                end
+            elseif ns.UI and type(ns.UI.OpenTab) == "function" then
+                ns.UI:OpenTab("chronicle")
+            end
         else
             if DEFAULT_CHAT_FRAME then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster öffnen/schließen) | /aet reset (Position) | /aet syncdiscord (Discord-Mapping)")
+                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster) | /aet reset | /aet syncdiscord | /aet chronik [Text]")
             end
         end
     end
@@ -543,6 +560,9 @@ function ns:Init()
     end
     if self.Planner and type(self.Planner.Init) == "function" then
         self.Planner:Init()
+    end
+    if self.Chronicle and type(self.Chronicle.Init) == "function" then
+        self.Chronicle:Init()
     end
     if self.ZoneMembers and type(self.ZoneMembers.Init) == "function" then
         self.ZoneMembers:Init()

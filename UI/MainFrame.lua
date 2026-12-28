@@ -855,7 +855,7 @@ function ns.UI:ShowInputDialog(opts)
     f.accept.label:SetText(opts.accept or "OK")
     f.cancel.label:SetText(opts.cancel or "Abbrechen")
     f.box:SetMaxLetters(opts.maxLetters or 40)
-    f.box:SetText("")
+    f.box:SetText(opts.initialText or "")
     f.err:SetText("")
     f.onAccept = opts.onAccept
     if opts.noBox then
@@ -871,6 +871,9 @@ function ns.UI:ShowInputDialog(opts)
         f:Show()
         f:Raise()
         f.box:SetFocus()
+        if opts.initialText and opts.initialText ~= "" and type(f.box.SetCursorPosition) == "function" then
+            f.box:SetCursorPosition(#opts.initialText)
+        end
     end
 end
 

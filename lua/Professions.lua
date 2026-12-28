@@ -397,6 +397,9 @@ function P:UpdateOwn(forceBroadcast)
     if changed then
         ns:NotifySyncUpdated()
     end
+    if ns.Chronicle and type(ns.Chronicle.OnOwnProfessionsScanned) == "function" then
+        pcall(ns.Chronicle.OnOwnProfessionsScanned, ns.Chronicle, me, profs)
+    end
 end
 
 local function ScheduleOwnUpdate()

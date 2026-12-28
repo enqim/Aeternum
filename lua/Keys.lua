@@ -530,6 +530,9 @@ local function SaveOwnKeys(force)
         lp = lp,
         updatedAt = updatedAt,
     }
+    if ns.Chronicle and type(ns.Chronicle.OnOwnKeysScanned) == "function" then
+        pcall(ns.Chronicle.OnOwnKeysScanned, ns.Chronicle, own, mask)
+    end
     return true
 end
 
