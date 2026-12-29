@@ -39,9 +39,11 @@ K.HOUR_WINDOW = 7200         -- ... in den letzten 2 Stunden vor Beginn ...
 K.HOUR_INTERVAL = 3600       -- ... stündlich ...
 K.SOON_WINDOW = 1800         -- ... in den letzten 30 Minuten ...
 K.SOON_INTERVAL = 600        -- ... alle 10 Minuten
-K.KEEP_AFTER = 2 * 86400     -- Raids bleiben bis 2 Tage nach dem Termin
+K.KEEP_AFTER = 7 * 86400     -- zurückliegende Termine bleiben 7 Tage im Kalender sichtbar
 K.ACTIVE_GRACE = 2 * 3600    -- laufende Termine bleiben 2 Stunden nach Startzeit in den Listen sichtbar
-K.MAX_RAIDS = 40
+K.ARCHIVE_SAFETY_DAYS = 60   -- Notbremse, falls WoW-Bridge lange nicht läuft
+K.MAX_RAIDS = 120
+K.MAX_KEEP_RAIDS = 200
 K.MAX_SIGNUPS = 120
 K.TITLE_MAX = 30
 K.NOTE_MAX = 60
@@ -365,6 +367,9 @@ local function DB()
     if type(d.teams) ~= "table" then
         d.teams = {}
     end
+    if type(d.archivedUntil) ~= "number" or d.archivedUntil < 0 then
+        d.archivedUntil = 0
+    end
     return d
 end
 
@@ -407,11 +412,35 @@ local function CountRaids()
 end
 
 local function Prune()
-    local limit = Now() - K.KEEP_AFTER
+    local now = Now()
+    local cutoff7 = now - K.KEEP_AFTER
+    local cutoff60 = now - (K.ARCHIVE_SAFETY_DAYS or 60) * 86400
+    local wm = tonumber(DB().archivedUntil) or 0
     local raids = Raids()
+    local remaining = {}
     for id, r in pairs(raids) do
-        if type(r) ~= "table" or type(r.ts) ~= "number" or r.ts < limit then
+        if type(r) ~= "table" or type(r.ts) ~= "number" then
             raids[id] = nil
+        elseif (r.ts < cutoff7 and wm > 0 and r.ts <= wm) or r.ts < cutoff60 then
+            -- Nur lokal entfernen; Ereignisse im WoW-Ingame-Kalender bleiben unberührt.
+            raids[id] = nil
+        else
+            remaining[#remaining + 1] = { id = id, ts = r.ts, old = (r.ts < cutoff7) }
+        end
+    end
+    local maxKeep = K.MAX_KEEP_RAIDS or 200
+    if #remaining > maxKeep then
+        table.sort(remaining, function(a, b)
+            if a.old ~= b.old then
+                return a.old
+            end
+            return a.ts < b.ts
+        end)
+        local drop = #remaining - maxKeep
+        for i = 1, drop do
+            if remaining[i].old then
+                raids[remaining[i].id] = nil
+            end
         end
     end
     local mine = DB().mine[OwnName()]
@@ -428,6 +457,20 @@ local function Prune()
             end
         end
     end
+end
+
+local function ApplyArchiveWatermark(wm)
+    wm = math.floor(tonumber(wm) or 0)
+    if wm <= 0 or wm > Now() + 300 then
+        return false
+    end
+    local d = DB()
+    if wm > (tonumber(d.archivedUntil) or 0) then
+        d.archivedUntil = wm
+        Prune()
+        return true
+    end
+    return false
 end
 
 -- Status des eigenen Charakters: "Y" angemeldet, "V" vorläufig, "W" Warteliste, "N" abgelehnt, nil keine Antwort
@@ -1239,7 +1282,11 @@ local function SendSignups(id, entries, channel, target)
 end
 
 local function SendAll(target)
-    local limit = Now() - 86400
+    local limit = Now() - K.KEEP_AFTER
+    local wm = math.floor(tonumber(DB().archivedUntil) or 0)
+    if wm > 0 then
+        Send("AW|" .. wm, "WHISPER", target)
+    end
     for _, r in pairs(Raids()) do
         if r.ts >= limit then
             SendRaid(r, "WHISPER", target)
@@ -1539,6 +1586,11 @@ local function OnMessage(parts, channel, shortSender, fullSender)
             ed = parts[7], by = parts[8], title = parts[9], note = parts[10], need = parts[11], kind = parts[12], sr = parts[13], sc = parts[14],
         }
         local known = Raids()[d.id or ""]
+        local incomingKind = KIND_NAME[d.kind] and d.kind or "R"
+        -- Raids neu anlegen oder auf Raid umstellen: nur Gildenmeister, Offizier oder Raid-Lead
+        if incomingKind == "R" and (not known or KindOf(known) ~= "R") and not IsLeader(d.ed) then
+            return
+        end
         -- neuer Termin: der Bearbeiter ist der Ersteller; sonst Ersteller laut Nachricht
         local base = known or { by = d.by }
         if (known or d.ed == d.by or IsLeader(d.ed)) and LeaderAuthorized(base, d.ed, channel, from) then
@@ -1626,6 +1678,8 @@ local function OnMessage(parts, channel, shortSender, fullSender)
             and IsLeader(leader) and (channel == "WHISPER" or from == leader) then
             changed = ApplyTeamMeta(leader, t, parts[5] or "", parts[6] or "")
         end
+    elseif op == "AW" then
+        changed = ApplyArchiveWatermark(parts[3])
     elseif op == "Q" then
         if from ~= OwnName() and (CountRaids() > 0 or #RP.GetAllTeams() > 0) and (S.lastReply[from] or 0) + 90 < Now() then
             S.lastReply[from] = Now()
@@ -1886,6 +1940,10 @@ function RP.SaveRaid(id, fields)
     local own = OwnName()
     local old = id and Raids()[id] or nil
     if not CanManage(old, own) then
+        return false
+    end
+    local targetKind = fields.kind or (old and old.kind) or "R"
+    if targetKind == "R" and (not old or KindOf(old) ~= "R") and not IsLeader(own) then
         return false
     end
     local oldTitle, oldTs = old and old.title, old and old.ts
@@ -2190,8 +2248,8 @@ RP.Cal = {}
 do
     local Cal = RP.Cal
     local IGNORE = { HOLIDAY = true, RAID_LOCKOUT = true, RAID_RESET = true, SYSTEM = true }
-    -- WoW-Status -> Planer: 1 Zugesagt, 3 Bestätigt, 5 Warteposition, 6 Angemeldet -> Y; 8 Vorläufig -> V; 2 Abgelehnt, 4 Nicht dabei -> N
-    local MAP = { [1] = "Y", [3] = "Y", [5] = "Y", [6] = "Y", [8] = "V", [2] = "N", [4] = "N" }
+    -- WoW-Status -> Planer: 1/3/5/6 (Anmeldung) -> W (Warteliste); 8 (Vorläufig) -> V; Absagen werden nicht zurückgespielt
+    local MAP = { [1] = "W", [3] = "W", [5] = "W", [6] = "W", [8] = "V" }
     local jobs, running = {}, false
     local justAdded = {}
     local scanning = false
@@ -2304,8 +2362,15 @@ do
             C_Calendar.CreateGuildSignUpEvent()
             C_Calendar.EventSetTitle(ns:TruncateUTF8(raid.title, 30))
             if C_Calendar.EventSetDescription then
-                local desc = (raid.note and raid.note ~= "") and (raid.note .. " (Angelegt mit Aeternum)") or "Angelegt mit Aeternum. Anmeldung hier oder im Addon."
-                C_Calendar.EventSetDescription(desc)
+                local descParts = {}
+                if raid.note and raid.note ~= "" then
+                    descParts[#descParts + 1] = raid.note
+                end
+                if kind == "R" and type(raid.by) == "string" and raid.by ~= "" and raid.by ~= OwnName() then
+                    descParts[#descParts + 1] = "Raid-Lead: " .. raid.by
+                end
+                descParts[#descParts + 1] = "Verbindliche Planung & Einteilung im Aeternum-Addon. Anmeldung hier möglich (landet zunächst auf der Warteliste im Addon; Ersteller-Status dient nur der Synchronisierung)."
+                C_Calendar.EventSetDescription(table.concat(descParts, " | "))
             end
             if C_Calendar.EventSetType then
                 C_Calendar.EventSetType(kind == "R" and 0 or (kind == "D" and 1 or 4))
@@ -2318,6 +2383,56 @@ do
             Say("|cffff5555Client-Kalender: Eintragen nicht möglich|r (" .. tostring(err):sub(1, 100) .. "). Darf dein Gildenrang Ereignisse anlegen?")
         end
         return ok
+    end
+
+    -- Versucht, den eigenen Ersteller-Eintrag auf "Warteposition" (Standby = 5) zu setzen,
+    -- damit er im Ingame-Kalender nicht irrtümlich als fest bestätigte Teilnahme wirkt.
+    local function SetCreatorStandby(raid)
+        if not Cal.Available() or not C_Calendar.EventSetInviteStatus or not C_Calendar.GetNumInvites or not C_Calendar.EventGetInvite then
+            return
+        end
+        local standbyVal = (type(Enum) == "table" and type(Enum.CalendarStatus) == "table" and Enum.CalendarStatus.Standby) or 5
+        local own = OwnName():lower()
+        Run(function(done)
+            C_Timer.After(1.0, function()
+                local w = Find(raid.title, raid.ts)
+                if not w then
+                    done()
+                    return
+                end
+                local before
+                scanning = true
+                pcall(function()
+                    before = C_Calendar.GetMonthInfo and C_Calendar.GetMonthInfo(0)
+                    if not before or before.month ~= w.month or before.year ~= w.year then
+                        C_Calendar.SetAbsMonth(w.month, w.year)
+                    end
+                end)
+                scanning = false
+                if not pcall(C_Calendar.OpenEvent, 0, w.day, w.index) then
+                    done()
+                    return
+                end
+                C_Timer.After(0.8, function()
+                    pcall(function()
+                        local n = tonumber(C_Calendar.GetNumInvites()) or 0
+                        for i = 1, n do
+                            local inv = C_Calendar.EventGetInvite(i)
+                            if type(inv) == "table" and (inv.modStatus == "CREATOR" or (type(inv.name) == "string" and ns:StripRealm(inv.name):lower() == own)) then
+                                pcall(C_Calendar.EventSetInviteStatus, i, standbyVal)
+                                break
+                            end
+                        end
+                        if before and before.month and before.year and (before.month ~= w.month or before.year ~= w.year) then
+                            scanning = true
+                            C_Calendar.SetAbsMonth(before.month, before.year)
+                            scanning = false
+                        end
+                    end)
+                    done()
+                end)
+            end)
+        end)
     end
 
     -- Abgleich für diesen Termin einschalten: vorhandenes Ereignis verknüpfen, sonst neu eintragen
@@ -2334,6 +2449,7 @@ do
             end
             if Add(raid) then
                 Say("Termin „" .. raid.title .. "“ auch im Client-Kalender eingetragen.")
+                SetCreatorStandby(raid)
             else
                 Store()[id] = nil
             end
@@ -2401,25 +2517,26 @@ do
         end)
     end
 
-    -- Anmeldungen aus dem Kalender in den Planer übernehmen
+    -- Anmeldungen aus dem Ingame-Kalender einmalig in den Planer übernehmen (Addon ist immer vorrangig!).
+    -- Nur Spieler ohne bisherigen Status im Addon werden eingetragen: Anmeldung -> Warteliste (W), Vorläufig -> Vorläufig (V).
+    -- Nachträgliche Statusänderungen oder Absagen im Ingame-Kalender werden nicht zurückgespielt.
     local function Sync(raid, entry, invites)
         local seen = entry.seen
         for _, x in ipairs(invites) do
-            local name = ns:StripRealm(x.name)
+            local raw = ns:StripRealm(x.name)
+            local name = (ns.ResolveGuildMemberName and ns:ResolveGuildMemberName(raw)) or raw
             local st = MAP[x.status]
-            if st and not x.creator and name ~= "" and IsMember(name) and IsEligible(raid, name) then
-                local cur = raid.su[name] and raid.su[name].s
-                local last = seen[name]
-                -- erstes Mal: nur eintragen, wenn der Planer noch nichts von dieser Person weiß; danach nur bei Änderung im Kalender
-                local apply
-                if last == nil then
-                    apply = raid.su[name] == nil and not (raid.ex and raid.ex[name])
-                else
-                    apply = last ~= x.status
-                end
-                seen[name] = x.status
-                if apply and cur ~= st then
-                    RP.SetStatus(raid, name, st)
+            if not x.creator and name ~= "" and IsMember(name) and IsEligible(raid, name) then
+                local hasAddonStatus = (raid.su and raid.su[name] ~= nil)
+                    or (raid.ex and raid.ex[name] and raid.ex[name].on)
+                    or (raid.wl and raid.wl[name] and raid.wl[name].on)
+                if seen[name] == nil then
+                    if st ~= nil or hasAddonStatus then
+                        seen[name] = x.status
+                    end
+                    if st ~= nil and not hasAddonStatus then
+                        RP.SetStatus(raid, name, st)
+                    end
                 end
             end
         end
@@ -2640,6 +2757,7 @@ do
             Store()[id] = { seen = {} }
             justAdded[id] = Now()
             Say("Termin „" .. raid.title .. "“ im Ingame-Kalender eingetragen.")
+            SetCreatorStandby(raid)
             C_Timer.After(0.8, function()
                 if type(onDone) == "function" then
                     pcall(onDone, "added")
@@ -2913,6 +3031,24 @@ function RP:Init()
             end
         end)
     end
+    local function ImportPlannerMeta()
+        if type(ns.ChronicleMeta) ~= "table" then
+            return
+        end
+        local wm = math.floor(tonumber(ns.ChronicleMeta.plannerArchivedUntil) or 0)
+        if wm > 0 and ApplyArchiveWatermark(wm) then
+            if ns.Sync and type(ns.Sync.After) == "function" then
+                ns.Sync:After(math.random(14, 24), function()
+                    Send("AW|" .. wm)
+                end)
+            elseif type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                C_Timer.After(math.random(14, 24), function()
+                    Send("AW|" .. wm)
+                end)
+            end
+        end
+    end
+    ImportPlannerMeta()
     if S.startEvents then
         S.startEvents()
     end

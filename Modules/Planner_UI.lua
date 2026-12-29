@@ -135,8 +135,9 @@ end
 
 local function RaidsByDay()
     local map = {}
+    local minTs = Now() - (K.KEEP_AFTER or 7 * 86400)
     for _, r in pairs(Raids()) do
-        if r.st ~= "D" then
+        if r.st ~= "D" and type(r.ts) == "number" and r.ts >= minTs then
             local t = Parts(r.ts)
             local key = DayKey(t.year, t.month, t.day)
             map[key] = map[key] or {}
@@ -418,10 +419,30 @@ local function OpenEdit(raid, defaultKind)
             end
             b:SetScript("OnClick", function()
                 if not f.raidId then
+                    if kind == "R" and not IsLeader(OwnName()) then
+                        return
+                    end
                     f.kind = kind
                     f.ShowKind()
                 end
             end)
+            if kind == "R" then
+                pcall(b.SetMotionScriptsWhileDisabled, b, true)
+                b:HookScript("OnEnter", function(self)
+                    if not f.raidId and not IsLeader(OwnName()) and GameTooltip then
+                        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                        GameTooltip:ClearLines()
+                        GameTooltip:AddLine("Raid", 1, 0.82, 0.30)
+                        GameTooltip:AddLine("Raids können nur von Gildenmeister, Offizieren und Raid-Leads angelegt werden.", 0.9, 0.9, 0.9, true)
+                        GameTooltip:Show()
+                    end
+                end)
+                b:HookScript("OnLeave", function()
+                    if GameTooltip then
+                        GameTooltip:Hide()
+                    end
+                end)
+            end
             f.kindBtns[kind] = b
         end
         f.titleLabel = Label("Raid", -104)
@@ -703,6 +724,10 @@ local function OpenEdit(raid, defaultKind)
             end
         end
         function f.ShowKind()
+            local canRaid = IsLeader(OwnName())
+            if not f.raidId and not canRaid and f.kind == "R" then
+                f.kind = "D"
+            end
             local kind = f.kind
             for k, b in pairs(f.kindBtns) do
                 -- Beim Bearbeiten nur die Terminart des Termins zeigen (nicht änderbar)
@@ -710,9 +735,18 @@ local function OpenEdit(raid, defaultKind)
                 if f.raidId then
                     b:SetShown(k == kind)
                     b:SetPoint("TOPLEFT", f, "TOPLEFT", 26, -44)
+                    b:SetAlpha(1)
+                    if type(b.SetEnabled) == "function" then
+                        pcall(b.SetEnabled, b, true)
+                    end
                 else
                     b:Show()
                     b:SetPoint("TOPLEFT", f, "TOPLEFT", 26 + (b.kindIndex - 1) * 84, -44)
+                    local locked = (k == "R" and not canRaid)
+                    b:SetAlpha(locked and 0.35 or 1)
+                    if type(b.SetEnabled) == "function" then
+                        pcall(b.SetEnabled, b, not locked)
+                    end
                 end
                 b:SetLook(k == kind and "active" or "plain")
                 if k == kind then
@@ -925,7 +959,11 @@ local function OpenEdit(raid, defaultKind)
         end
     else
         f.title:SetText("Neuer Termin")
-        f.kind = defaultKind or "R"
+        local wantKind = defaultKind or "R"
+        if wantKind == "R" and not IsLeader(OwnName()) then
+            wantKind = "D"
+        end
+        f.kind = wantKind
         f.raidTitle, f.dungeonTitle = "", ""
         f.titleBox:SetText("")
         if f.raidDrop then
@@ -1154,6 +1192,7 @@ local function RefreshCalendar()
     local prevDays = DaysInMonth(prevY, prevM)
     local curDays = DaysInMonth(S.viewYear, S.viewMonth)
     local today = Parts(Now())
+    local pastCutoff = Now() - (K.ACTIVE_GRACE or 0)
     for i = 1, 42 do
         local cell = S.cells[i]
         local offset = i - first + 1 -- Tag im angezeigten Monat
@@ -1180,7 +1219,12 @@ local function RefreshCalendar()
             if r then
                 local st = StatusOf(r, own)
                 local text = TimeStr(r.ts) .. " " .. r.title
-                if r.st == "C" then
+                if r.ts < pastCutoff then
+                    fs:SetTextColor(0.48, 0.50, 0.47)
+                    if r.st == "C" then
+                        text = text .. " (aus)"
+                    end
+                elseif r.st == "C" then
                     fs:SetTextColor(0.85, 0.40, 0.38)
                     text = text .. " (aus)"
                 elseif st == "Y" then
@@ -2475,7 +2519,26 @@ local function RefreshDetailView(raid)
     LayoutBody(raid, bw, canManage, roles, wait, declined, roster, tentative)
 end
 
--- Filter der Liste: Terminart der Ansicht, gewählter Raid/Dungeon, "nur meine" (angemeldet oder Warteliste)
+-- Nächster EU-Raid-Reset (Mittwoch 05:00 Uhr), bevorzugt über C_DateAndTime.GetSecondsUntilWeeklyReset()
+local function WeeklyResetTs()
+    local now = Now()
+    if type(C_DateAndTime) == "table" and type(C_DateAndTime.GetSecondsUntilWeeklyReset) == "function" then
+        local ok, sec = pcall(C_DateAndTime.GetSecondsUntilWeeklyReset)
+        if ok and type(sec) == "number" and sec > 0 then
+            return now + sec
+        end
+    end
+    local t = Parts(now)
+    -- Weekday(): 1=Mo, 2=Di, 3=Mi, ..., 7=So
+    local wd = Weekday(t.year, t.month, t.day)
+    local daysAhead = (3 - wd) % 7
+    if daysAhead == 0 and t.hour >= 5 then
+        daysAhead = 7
+    end
+    return time({ year = t.year, month = t.month, day = t.day + daysAhead, hour = 5, min = 0, sec = 0 })
+end
+
+-- Filter der Liste: Terminart der Ansicht, gewählter Raid/Dungeon, Raid-Leiter, Zeitraum, "nur meine" (nur Nicht-Raids)
 local function RaidMatches(r, kind)
     if KindOf(r) ~= kind then
         return false
@@ -2494,7 +2557,17 @@ local function RaidMatches(r, kind)
             end
         end
     end
-    if board.onlyMine then
+    if kind == "R" then
+        if board.leaderFilter and r.by ~= board.leaderFilter then
+            return false
+        end
+        if board.raidWeek and r.ts > WeeklyResetTs() then
+            return false
+        end
+        if board.next10Days and r.ts > Now() + 10 * 86400 then
+            return false
+        end
+    elseif board.onlyMine then
         local st = StatusOf(r, OwnName())
         if st ~= "Y" and st ~= "V" and st ~= "W" then
             return false
@@ -2546,9 +2619,12 @@ local function RefreshDetail()
     board.empty:SetShown(#all == 0)
     board.count:SetText(string.format("%d %s", #all, #all == 1 and "Termin" or "Termine"))
     board.mineBtn:SetLook(board.onlyMine and "active" or "plain")
-    board.mineBtn:SetShown((CountsByKind()[S.mode] or 0) > 0) -- ohne Termine im Bereich kein Filter
+    board.mineBtn:SetShown(S.mode ~= "R" and (CountsByKind()[S.mode] or 0) > 0) -- in Raids ersetzt durch eigene Filterleiste
+    local hasFilter = board.filter[S.mode] ~= nil
+        or (S.mode == "R" and (board.leaderFilter ~= nil or board.raidWeek or board.next10Days))
+        or (S.mode ~= "R" and board.onlyMine)
     if #all == 0 then
-        board.empty:SetText((board.filter[S.mode] or board.onlyMine) and "Keine Termine für diesen Filter." or (member and "Keine Termine vorhanden.\nMit „Neuer Termin“ einen Termin anlegen." or "Keine Termine vorhanden."))
+        board.empty:SetText(hasFilter and "Keine Termine für diesen Filter." or (member and "Keine Termine vorhanden.\nMit „Neuer Termin“ einen Termin anlegen." or "Keine Termine vorhanden."))
     end
 
     local width = board.scroll:GetWidth()
@@ -2557,6 +2633,15 @@ local function RefreshDetail()
     end
     board.child:SetWidth(width)
     local roster = ns:GetRoster(30)
+    local ownClassTok = nil
+    if type(UnitClass) == "function" then
+        _, ownClassTok = UnitClass("player")
+    end
+    local ownCr, ownCg, ownCb = 0.95, 0.78, 0.28
+    if ns.GetClassColor and ownClassTok then
+        ownCr, ownCg, ownCb = ns:GetClassColor(ownClassTok, nil, ownCr, ownCg, ownCb)
+    end
+    local ownClassHex = ColorCode(ownCr, ownCg, ownCb)
 
     local y = 0
     local cw = width
@@ -2589,6 +2674,10 @@ local function RefreshDetail()
         end
 
         local title = raid.title
+        if KindOf(raid) == "R" and type(raid.by) == "string" and raid.by ~= "" then
+            local lr, lg, lb = ClassColorOf(roster, raid.by)
+            title = title .. "  |cff8a9080/|r  " .. ColorCode(lr, lg, lb) .. raid.by .. "|r"
+        end
         if raid.st == "C" then
             title = title .. "  |cffd96660AUSGESETZT|r"
         elseif raid.ts < Now() then
@@ -2663,13 +2752,15 @@ local function RefreshDetail()
         end
 
         local cardH = K.CARD_H
-        local bis = (KindOf(raid) == "R" and ns.BiSScore and type(ns.BiSScore.GetRaidBiSDrops) == "function")
+        local bis = (board.showBis and KindOf(raid) == "R" and ns.BiSScore and type(ns.BiSScore.GetRaidBiSDrops) == "function")
             and ns.BiSScore:GetRaidBiSDrops(raid.title) or nil
         if bis and bis.items and #bis.items > 0 then
             local qColors = { [2] = "|cff1eff00", [3] = "|cff0070dd", [4] = "|cffa335ee", [5] = "|cffff8000" }
             local availW = math.max(120, cw - 36)
             card.bisData = bis
-            card.bisTitle:SetText("|cffffd14dBiS-Gear|r  |cff9aa392(" .. (bis.specLabel or "") .. ")|r")
+            card.bisAccent:SetVertexColor(ownCr, ownCg, ownCb, 1)
+            card.bisTop:SetVertexColor(ownCr, ownCg, ownCb, 0.35)
+            card.bisTitle:SetText(ownClassHex .. "BiS-Gear|r  |cff9aa392(" .. (bis.specLabel or "") .. ")|r")
             local cx, cy = 8, 19
             for j, it in ipairs(bis.items) do
                 local chip = card.GetBisChip(j)
@@ -2969,7 +3060,7 @@ function RP.OpenCalSync()
         f.hint:SetJustifyH("LEFT")
         f.hint:SetWordWrap(true)
         f.hint:SetTextColor(0.75, 0.78, 0.70)
-        f.hint:SetText("Einzelklick überträgt einen Termin als Gildenereignis in den WoW-Kalender. Bereits abgeglichene Termine sind mit einem grünen Haken markiert.")
+        f.hint:SetText("Einzelklick überträgt einen Termin als Gildenereignis in den WoW-Kalender. Ingame-Anmeldungen landen im Addon zunächst auf der Warteliste (Vorläufig unter Vorläufig).")
 
         f.summary = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
         f.summary:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -66)
@@ -3190,14 +3281,40 @@ RefreshAll = function()
         return
     end
     local hasAny = (CountsByKind()[S.mode] or 0) > 0 -- ohne Termine im Bereich keine Filter
+    local isRaidList = (S.mode == "R")
+    local showRaidBar = isRaidList and hasAny
     if board.dropR then
-        board.dropR:SetShown(S.mode == "R" and hasAny)
+        board.dropR:SetShown(showRaidBar)
+    end
+    if board.dropLeader then
+        board.dropLeader:SetShown(showRaidBar)
+        if showRaidBar then
+            board.dropLeader:SetValue(board.leaderFilter)
+        end
+    end
+    if board.chkWeek then
+        board.chkWeek:SetShown(showRaidBar)
+        board.chkWeek:SetChecked(board.raidWeek == true)
+    end
+    if board.chk10d then
+        board.chk10d:SetShown(showRaidBar)
+        board.chk10d:SetChecked(board.next10Days == true)
+    end
+    if board.chkBis then
+        board.chkBis:SetShown(showRaidBar)
+        board.chkBis:SetChecked(board.showBis == true)
     end
     if board.dropD then
         board.dropD:SetShown(S.mode == "D" and hasAny)
     end
     board.mineBtn:ClearAllPoints()
-    board.mineBtn:SetPoint("TOPLEFT", board.lv, "TOPLEFT", (S.mode == "R" or S.mode == "D") and 300 or 0, -2)
+    board.mineBtn:SetPoint("TOPLEFT", board.lv, "TOPLEFT", (S.mode == "D") and 300 or 0, -2)
+    board.mineBtn:SetShown(not isRaidList and hasAny)
+    board.scroll:ClearAllPoints()
+    board.scroll:SetPoint("TOPLEFT", board.lv, "TOPLEFT", 0, showRaidBar and -58 or -36)
+    board.scroll:SetPoint("BOTTOMRIGHT", board.lv, "BOTTOMRIGHT", -24, 0)
+    board.empty:ClearAllPoints()
+    board.empty:SetPoint("TOPLEFT", board.lv, "TOPLEFT", 4, showRaidBar and -70 or -48)
     RefreshDetail()
 end
 RP.SetRefreshAll(RefreshAll)
@@ -3318,6 +3435,102 @@ local function Build(parent)
         GoToday()
         RefreshAll()
     end)
+
+    local calInfoBtn = CreateFrame("Button", nil, S.calView)
+    calInfoBtn:SetSize(22, 22)
+    calInfoBtn:SetPoint("TOPRIGHT", S.calView, "TOPRIGHT", -2, -1)
+    calInfoBtn:RegisterForClicks("LeftButtonUp")
+    local ciIcon = calInfoBtn:CreateTexture(nil, "ARTWORK")
+    ciIcon:SetTexture("Interface\\FriendsFrame\\InformationIcon")
+    ciIcon:SetAllPoints(calInfoBtn)
+    ciIcon:SetVertexColor(0.66, 0.70, 0.58, 1)
+    local ciHl = calInfoBtn:CreateTexture(nil, "HIGHLIGHT")
+    ciHl:SetTexture("Interface\\FriendsFrame\\InformationIcon")
+    ciHl:SetAllPoints(calInfoBtn)
+    ciHl:SetVertexColor(1, 1, 1, 0.35)
+    ciHl:SetBlendMode("ADD")
+    calInfoBtn:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText("Zusammenspiel mit dem WoW-Ingame-Kalender")
+            GameTooltip:Show()
+        end
+    end)
+    calInfoBtn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    calInfoBtn:SetScript("OnClick", function()
+        if not S.calInfoDialog then
+            local f = CreateFrame("Frame", "AeternumPlannerCalInfoDialog", UIParent)
+            f:SetSize(480, 340)
+            f:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+            f:SetFrameStrata("DIALOG")
+            f:SetFrameLevel(50)
+            f:EnableMouse(true)
+            f:SetMovable(true)
+            f:RegisterForDrag("LeftButton")
+            f:SetScript("OnDragStart", f.StartMoving)
+            f:SetScript("OnDragStop", f.StopMovingOrSizing)
+            MakePanelBackdrop(f, 0.06, 0.08, 0.07, 0.98)
+            if type(UISpecialFrames) == "table" then
+                table.insert(UISpecialFrames, "AeternumPlannerCalInfoDialog")
+            end
+
+            local ttl = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+            ttl:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -14)
+            ttl:SetText("Kalender & Ingame-Synchronisierung")
+            ns.UI:SetActiveColor(ttl)
+
+            local xBtn = MakeButton(f, "X", 24, 24)
+            xBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -12)
+            xBtn:SetLook("plain")
+            xBtn:SetScript("OnClick", function() f:Hide() end)
+
+            local sections = {
+                { "Vorrang des Addon-Kalenders", "Der Aeternum-Terminplaner ist immer führend. Termine, Einteilungen und Löschungen werden ausschließlich hier vorgenommen." },
+                { "Zweck des WoW-Ingame-Kalenders", "Dient als schnelle Terminübersicht – insbesondere auch für Gildenmitglieder ohne Addon." },
+                { "Anmeldungen aus dem Ingame-Kalender", "Wer sich im WoW-Kalender anmeldet und im Addon noch keinen Status hat, wird automatisch auf die Warteliste (bei „Vorläufig“ unter Vorläufig) übernommen. Der Raid-Leiter entscheidet anschließend im Addon über die Einteilung." },
+                { "Keine Überschreibung", "Nachträgliche Statusänderungen oder Absagen im Ingame-Kalender werden nicht zurückgespielt und überschreiben keinen vorhandenen Addon-Status." },
+                { "Archiv & Historie", "Vergangene Termine werden hier 7 Tage lang ausgegraut angezeigt und nach Sicherung über die WoW-Bridge lokal aufgeräumt. Im WoW-Ingame-Kalender bleiben sie erhalten." },
+            }
+            local y = -46
+            for _, sec in ipairs(sections) do
+                local h = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+                h:SetPoint("TOPLEFT", f, "TOPLEFT", 16, y)
+                h:SetWidth(448)
+                h:SetJustifyH("LEFT")
+                h:SetTextColor(0.66, 0.70, 0.58)
+                h:SetText(sec[1])
+                y = y - 16
+                local body = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+                body:SetPoint("TOPLEFT", f, "TOPLEFT", 16, y)
+                body:SetWidth(448)
+                body:SetJustifyH("LEFT")
+                body:SetWordWrap(true)
+                body:SetSpacing(2)
+                body:SetTextColor(0.87, 0.89, 0.83)
+                body:SetText(sec[2])
+                local bh = tonumber(body:GetStringHeight())
+                y = y - ((bh and bh > 0) and (bh + 12) or 36)
+            end
+
+            local closeBtn = MakeButton(f, "Schließen", 110, 26)
+            closeBtn:SetPoint("BOTTOM", f, "BOTTOM", 0, 14)
+            closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+            f:SetHeight(math.max(260, math.ceil(-y + 58)))
+            f:Hide()
+            S.calInfoDialog = f
+        end
+        if S.calInfoDialog:IsShown() then
+            S.calInfoDialog:Hide()
+        else
+            S.calInfoDialog:Show()
+            S.calInfoDialog:Raise()
+        end
+    end)
     S.calView.weekdays = {}
     for i = 1, 7 do
         local fs = S.calView:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
@@ -3381,9 +3594,13 @@ local function Build(parent)
     local lv = CreateFrame("Frame", nil, panel)
     lv:SetAllPoints(panel)
     board.lv = lv
-    -- Filter: Raid bzw. Dungeon (je nach Ansicht) und "nur meine"
+    -- Filter: Raids (2-zeilig: Raid + Raid-Leiter Dropdowns; Woche / 10 Tage / BiS Checkboxen) bzw. Dungeons + "Nur meine"
+    board.showBis = ns:GetFilter("planner", "showBis", true)
+    board.raidWeek = false
+    board.next10Days = false
+    board.leaderFilter = nil
     if ns.UI and ns.UI.CreateDropdown then
-        board.dropR = ns.UI:CreateDropdown(lv, 290, "Alle Raids", nil, function()
+        board.dropR = ns.UI:CreateDropdown(lv, 210, "Alle Raids", nil, function()
             -- Raidname mit Größe, rechts die Anzahl kommender Termine
             local counts = {}
             local cutoff = Now() - (K.ACTIVE_GRACE or 0)
@@ -3412,6 +3629,40 @@ local function Build(parent)
             RefreshAll()
         end)
         board.dropR:SetPoint("TOPLEFT", lv, "TOPLEFT", 0, -2)
+
+        board.dropLeader = ns.UI:CreateDropdown(lv, 185, "Alle Raid-Leiter", nil, function()
+            local roster = ns:GetRoster(30)
+            local counts = {}
+            local cutoff = Now() - (K.ACTIVE_GRACE or 0)
+            for _, r in pairs(Raids()) do
+                if r.st ~= "D" and r.ts >= cutoff and KindOf(r) == "R" and type(r.by) == "string" and r.by ~= "" then
+                    counts[r.by] = (counts[r.by] or 0) + 1
+                end
+            end
+            local names = {}
+            for name in pairs(counts) do
+                names[#names + 1] = name
+            end
+            table.sort(names, function(a, b)
+                return ns:LowerUTF8(a) < ns:LowerUTF8(b)
+            end)
+            local out = {}
+            for _, name in ipairs(names) do
+                local r, g, b = ClassColorOf(roster, name)
+                out[#out + 1] = {
+                    key = name,
+                    label = name,
+                    right = tostring(counts[name]),
+                    r = r, g = g, b = b,
+                }
+            end
+            return out
+        end, function(key)
+            board.leaderFilter = key
+            RefreshAll()
+        end)
+        board.dropLeader:SetPoint("LEFT", board.dropR, "RIGHT", 8, 0)
+
         board.dropD = ns.UI:CreateDropdown(lv, 290, "Alle Dungeons", nil, function()
             local out = {}
             for _, d in ipairs(ns.Dungeons and ns.Dungeons.list or {}) do
@@ -3424,6 +3675,54 @@ local function Build(parent)
         end)
         board.dropD:SetPoint("TOPLEFT", lv, "TOPLEFT", 0, -2)
     end
+    local function MakeRaidCheck(name, labelText, anchorTo, xOff, yOff, onToggle)
+        local chk = CreateFrame("CheckButton", name, lv, "UICheckButtonTemplate")
+        chk:SetSize(22, 22)
+        if anchorTo then
+            chk:SetPoint("LEFT", anchorTo, "RIGHT", xOff, yOff or 0)
+        else
+            chk:SetPoint("TOPLEFT", lv, "TOPLEFT", xOff, yOff)
+        end
+        local lbl = lv:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        lbl:SetPoint("LEFT", chk, "RIGHT", 3, 0)
+        lbl:SetText(labelText)
+        lbl:SetTextColor(0.87, 0.89, 0.83)
+        chk.label = lbl
+        chk:HookScript("OnShow", function() lbl:Show() end)
+        chk:HookScript("OnHide", function() lbl:Hide() end)
+        chk:SetScript("OnClick", function(self)
+            onToggle(self:GetChecked() and true or false)
+        end)
+        chk:Hide()
+        lbl:Hide()
+        return chk
+    end
+    board.chkWeek = MakeRaidCheck("AeternumPlannerChkWeek", "Diese Raid-Woche", nil, 0, -31, function(on)
+        board.raidWeek = on
+        if on then
+            board.next10Days = false
+            if board.chk10d then
+                board.chk10d:SetChecked(false)
+            end
+        end
+        RefreshAll()
+    end)
+    board.chk10d = MakeRaidCheck("AeternumPlannerChk10d", "Nächste 10 Tage", board.chkWeek.label, 14, 0, function(on)
+        board.next10Days = on
+        if on then
+            board.raidWeek = false
+            if board.chkWeek then
+                board.chkWeek:SetChecked(false)
+            end
+        end
+        RefreshAll()
+    end)
+    board.chkBis = MakeRaidCheck("AeternumPlannerChkBis", "Mit BiS-Info", board.chk10d.label, 14, 0, function(on)
+        board.showBis = on
+        ns:SetFilter("planner", "showBis", on)
+        RefreshAll()
+    end)
+    board.chkBis:SetChecked(board.showBis == true)
     board.mineBtn = MakeButton(lv, "Nur meine", 110, 24)
     board.mineBtn:SetPoint("TOPLEFT", lv, "TOPLEFT", 300, -2)
     board.mineBtn:SetLook("plain")
@@ -3763,6 +4062,12 @@ if type(ns.RegisterUIReset) == "function" then
         for _, f in pairs(LW.wins) do
             LW.Place(f)
         end
+        board.leaderFilter = nil
+        board.raidWeek = false
+        board.next10Days = false
+        board.showBis = true
+        ns:SetFilter("planner", "showBis", true)
+        RefreshAll()
     end)
 end
 
