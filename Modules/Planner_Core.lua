@@ -367,6 +367,12 @@ local function DB()
     if type(d.teams) ~= "table" then
         d.teams = {}
     end
+    if type(d.polls) ~= "table" then
+        d.polls = {}
+    end
+    if type(d.pollMine) ~= "table" then
+        d.pollMine = {}
+    end
     if type(d.archivedUntil) ~= "number" or d.archivedUntil < 0 then
         d.archivedUntil = 0
     end
@@ -456,6 +462,9 @@ local function Prune()
                 mine[id] = nil
             end
         end
+    end
+    if RP.PrunePolls then
+        RP.PrunePolls()
     end
 end
 
@@ -813,6 +822,16 @@ local function BuildPopup()
             RP.OpenRaid(id)
         end
     end)
+    popup.pollVote = MakeButton(popup, "Jetzt abstimmen", 150, 28)
+    popup.pollVote:SetScript("OnClick", function()
+        local item = S.popupCurrent
+        local pid = item and item.pollId
+        ClosePopup()
+        if pid and RP.OpenPolls then
+            RP.OpenPolls(pid)
+        end
+    end)
+    popup.pollVote:Hide()
     popup.ok = MakeButton(popup, "OK", 150, 28)
     popup.ok:SetPoint("BOTTOM", popup, "BOTTOM", 0, 16)
     popup.noMore = MakeButton(popup, "Nicht mehr erinnern", 180, 28)
@@ -824,6 +843,8 @@ local function BuildPopup()
             for _, r in ipairs(raid and RP.SeriesRaids(raid) or { { id = item.remindId } }) do
                 Mine(r.id).muted = true -- gilt nur für diesen Termin (bei einer Serie für alle ihre Termine)
             end
+        elseif item and item.kind == "poll" and item.pollId and RP.MutePollReminder then
+            RP.MutePollReminder(item.pollId)
         end
         ClosePopup()
     end)
@@ -875,6 +896,8 @@ local function BuildPopup()
             for _, r in ipairs(raid and RP.SeriesRaids(raid) or { { id = item.id } }) do
                 Mine(r.id).remindAt = Now() + K.REMIND_LATER
             end
+        elseif item and item.kind == "poll" and item.pollId and RP.DeferPollReminder then
+            RP.DeferPollReminder(item.pollId)
         end
         ClosePopup()
     end)
@@ -892,6 +915,7 @@ local function BuildPopup()
     SetTip(popup.noMore, "Nicht mehr erinnern", "Keine weiteren Erinnerungen für diesen Termin.")
     SetTip(popup.ok, "OK", "Schließt das Fenster.")
     SetTip(popup.open, "Termin öffnen", "Öffnet den Termin mit allen Details im Terminplaner.")
+    SetTip(popup.pollVote, "Jetzt abstimmen", "Öffnet die Terminabstimmung deines Raid-Teams.")
     return popup
 end
 
@@ -927,23 +951,27 @@ function RP.ShowPopup(item)
     popup.hint:SetText("")
     local isInvite = item.kind == "invite"
     local isNotice = item.kind == "notice"
+    local isPoll = item.kind == "poll"
     for _, b in pairs(popup.roleButtons) do
         b:SetShown(isInvite)
     end
     popup.accept:SetShown(isInvite)
     popup.decline:SetShown(isInvite)
     popup.maybe:SetShown(isInvite)
-    popup.later:SetShown(isInvite)
-    popup.ok:SetShown(not isInvite)
+    popup.later:SetShown(isInvite or isPoll)
+    popup.pollVote:SetShown(isPoll)
+    popup.ok:SetShown(not isInvite and not isPoll)
     if popup.ok.label then
         popup.ok.label:SetText(isNotice and "Zur Kenntnis genommen" or "OK")
     end
     local canMute = item.remindId ~= nil
     local canOpen = item.openId ~= nil
-    popup.noMore:SetShown(canMute)
+    popup.noMore:SetShown(canMute or isPoll)
     popup.noMore:ClearAllPoints()
     popup.ok:ClearAllPoints()
     popup.open:ClearAllPoints()
+    popup.pollVote:ClearAllPoints()
+    popup.later:ClearAllPoints()
     popup.open:SetShown(canOpen)
     popup.roleLabel:SetShown(isInvite)
     local height = 214
@@ -975,6 +1003,14 @@ function RP.ShowPopup(item)
         popup.noMore:SetPoint("BOTTOM", popup, "BOTTOM", 79, 16)
         popup.ok:SetPoint("BOTTOM", popup, "BOTTOM", 0, 16)
         height = math.ceil(y0 + 20 + 48 + 12 + 80 + 4)
+    elseif isPoll then
+        popup.pollVote:SetWidth(396)
+        popup.pollVote:SetPoint("BOTTOMLEFT", popup, "BOTTOMLEFT", 22, 52)
+        popup.later:SetWidth(192)
+        popup.later:SetPoint("BOTTOMLEFT", popup, "BOTTOMLEFT", 22, 16)
+        popup.noMore:SetWidth(192)
+        popup.noMore:SetPoint("BOTTOMRIGHT", popup, "BOTTOMRIGHT", -22, 16)
+        height = math.max(230, math.ceil(textBottom + 104))
     elseif canMute then
         popup.ok:SetPoint("BOTTOMLEFT", popup, "BOTTOMLEFT", 22, 16)
         popup.noMore:SetPoint("BOTTOMRIGHT", popup, "BOTTOMRIGHT", -22, 16)
@@ -998,7 +1034,7 @@ function RP.ShowPopup(item)
         popup.ok:SetWidth(150)
         height = math.max(height, math.ceil(textBottom + 68))
     end
-    popup:SetWidth(isInvite and 500 or (isNotice and 430 or 420))
+    popup:SetWidth(isInvite and 500 or (isPoll and 440 or (isNotice and 430 or 420)))
     popup:SetHeight(height)
     if isInvite then
         S.popupRole = DefaultRole()
@@ -2170,7 +2206,26 @@ function RP.SetRole(raid, name, role)
     end
 end
 
--- Rechtsklick-Menü eines Spielers im Roster oder in den Listen (nur Verwalter)
+-- Übernahme einer Abstimmungs-Stimme in einen neu erstellten Termin (ohne MoveSlot, damit "Y" automatisch eingeteilt wird)
+function RP.ApplyPollSignup(raid, name, role, st)
+    local own = OwnName()
+    if not raid or type(name) ~= "string" or name == "" or not CanManage(raid, own) then
+        return false
+    end
+    if not ROLES[role] or (st ~= "Y" and st ~= "V") then
+        return false
+    end
+    local su = raid.su[name]
+    local t = Now()
+    if su and su.t and su.t >= t then
+        t = su.t + 1
+    end
+    if not ApplySignup(raid, name, role, st, t) then
+        return false
+    end
+    Send(table.concat({ "T", raid.id, name, role, st, t, own }, "|"))
+    return true
+end
 function RP.ShowMemberMenu(raid, name)
     if not raid or not name or not CanManage(raid, OwnName()) then
         return
@@ -2924,6 +2979,10 @@ local function CheckReminders()
         else
             RP.RefreshPopup()
         end
+    elseif S.popupCurrent and S.popupCurrent.kind == "poll" then
+        if RP.IsPollPopupStale and RP.IsPollPopupStale(S.popupCurrent.pollId) then
+            ClosePopup()
+        end
     end
     for id, raid in pairs(Raids()) do
         local m = Mine(id)
@@ -2975,6 +3034,9 @@ local function CheckReminders()
             end
         end
     end
+    if RP.CheckPollReminders then
+        RP.CheckPollReminders()
+    end
 end
 RP.CheckReminders = CheckReminders
 
@@ -2998,6 +3060,12 @@ local function Step()
         local mine = DB().mine[OwnName()]
         if type(mine) == "table" then
             for _, m in pairs(mine) do
+                m.remindAt = nil
+            end
+        end
+        local pMine = DB().pollMine[OwnName()]
+        if type(pMine) == "table" then
+            for _, m in pairs(pMine) do
                 m.remindAt = nil
             end
         end
@@ -3055,6 +3123,9 @@ function RP:Init()
     if RP.Cal and RP.Cal.Start then
         RP.Cal.Start()
     end
+    if RP.InitPolls then
+        RP.InitPolls()
+    end
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -3096,6 +3167,7 @@ RP.I = {
     IsMember = IsMember,
     CanManage = CanManage,
     IsEligible = IsEligible,
+    DB = DB,
     Raids = Raids,
     CountRaids = CountRaids,
     StatusOf = StatusOf,
@@ -3103,6 +3175,9 @@ RP.I = {
     RaidSize = RaidSize,
     BuildRoster = BuildRoster,
     Respond = Respond,
+    QueuePopup = QueuePopup,
+    ClosePopup = ClosePopup,
+    PrintInfo = PrintInfo,
     MakePanelBackdrop = MakePanelBackdrop,
     MakeButton = MakeButton,
     DefaultRole = DefaultRole,

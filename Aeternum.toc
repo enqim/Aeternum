@@ -42,6 +42,7 @@ Modules\GroupFinderWindow.lua
 Modules\Planner_Core.lua
 Modules\Planner_UI.lua
 Modules\Planner_Teams.lua
+Modules\Planner_Polls.lua
 Modules\RecipeBook.lua
 Modules\Members.lua
 Modules\Statistics.lua

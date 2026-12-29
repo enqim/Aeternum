@@ -42,6 +42,13 @@ local function MemberMeta(name)
     return class, level, rank, roleKey
 end
 
+local function IsMissingKaderAccess(name)
+    if CanViewTeams then
+        return not CanViewTeams(name)
+    end
+    return not IsLeader(name)
+end
+
 local function GetAddonSeen(name)
     if ns.Professions and type(ns.Professions.GetAddonLastSeen) == "function" then
         return ns.Professions:GetAddonLastSeen(name)
@@ -275,7 +282,31 @@ local function RefreshOwnView()
         if rank ~= "" then
             parts[#parts + 1] = rank
         end
+        local missingKader = IsMissingKaderAccess(name)
+        if missingKader then
+            parts[#parts + 1] = "|cffff9933! Kein Kader|r"
+        end
         row.meta:SetText(table.concat(parts, " \194\183 "))
+        if missingKader then
+            row:SetScript("OnEnter", function(self)
+                if not GameTooltip then
+                    return
+                end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(name, r, g, b)
+                GameTooltip:AddLine("Hat nicht den Rang „Raid-Kader“ – kann Raid-Teams und Terminabstimmungen nicht sehen. Bei Bedarf auf „Raid-Kader“ befördern.", 1, 0.65, 0.20, true)
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function()
+                if GameTooltip then
+                    GameTooltip:Hide()
+                end
+            end)
+        else
+            row:SetScript("OnEnter", nil)
+            row:SetScript("OnLeave", nil)
+        end
         SetAddonState(row, name)
         row.btn:SetScript("OnClick", function()
             RP.SetTeamMember(name, false)
@@ -330,7 +361,23 @@ local function RefreshOwnView()
         row.meta:SetText(table.concat(parts, " \194\183 "))
         SetAddonState(row, name)
         row.btn:SetScript("OnClick", function()
-            RP.SetTeamMember(name, true)
+            if RP.SetTeamMember(name, true) and IsMissingKaderAccess(name) then
+                if state.metaFeedback then
+                    state.metaFeedback:SetTextColor(1, 0.65, 0.20)
+                    state.metaFeedback:SetText("Hinweis: " .. name .. " ist kein Raid-Kader (sieht Abstimmungen nicht).")
+                    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                        local msg = "Hinweis: " .. name .. " ist kein Raid-Kader (sieht Abstimmungen nicht)."
+                        C_Timer.After(6, function()
+                            if state.metaFeedback and state.metaFeedback:GetText() == msg then
+                                state.metaFeedback:SetText("")
+                            end
+                        end)
+                    end
+                end
+                if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+                    DEFAULT_CHAT_FRAME:AddMessage("|cffff9933Aeternum:|r Hinweis: " .. name .. " hat nicht den Rang „Raid-Kader“ und kann Raid-Teams/Terminabstimmungen nicht sehen. Bei Bedarf auf „Raid-Kader“ befördern.")
+                end
+            end
             RP.RefreshTeamsView()
         end)
         row:Show()
@@ -647,6 +694,7 @@ function RP.BuildTeamsView(parent)
         teamNameBox:ClearFocus()
         teamInfoBox:ClearFocus()
         if RP.SetTeamMeta and RP.SetTeamMeta(teamNameBox:GetText() or "", teamInfoBox:GetText() or "") then
+            metaFeedback:SetTextColor(0.40, 0.90, 0.40)
             metaFeedback:SetText("Gespeichert & synchronisiert")
             if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
                 C_Timer.After(3, function()

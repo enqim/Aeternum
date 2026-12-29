@@ -347,7 +347,7 @@ local function HoldRepeat(btn, step)
     btn:HookScript("OnHide", Stop)
 end
 
-local function OpenEdit(raid, defaultKind)
+local function OpenEdit(raid, defaultKind, prefill)
     if not S.editDialog then
         S.editDialog = CreateFrame("Frame", "AeternumPlannerEdit", UIParent)
         local f = S.editDialog
@@ -652,6 +652,15 @@ local function OpenEdit(raid, defaultKind)
                 RP.OpenTeams()
             end
         end)
+        f.invPollCheck = CreateFrame("CheckButton", "AeternumPlannerInvPollCheck", f.invGroup, "UICheckButtonTemplate")
+        f.invPollCheck:SetSize(24, 24)
+        f.invPollCheck:SetPoint("TOPLEFT", f.invGroup, "TOPLEFT", 2, -52)
+        f.invPollCheck:Hide()
+        f.invPollLabel = f.invGroup:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        f.invPollLabel:SetPoint("LEFT", f.invPollCheck, "RIGHT", 4, 0)
+        f.invPollLabel:SetText("Abstimmungs-Stimmen übernehmen")
+        f.invPollLabel:SetTextColor(0.87, 0.89, 0.83)
+        f.invPollLabel:Hide()
         f.invNoticeHint = f.invGroup:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
         f.invNoticeHint:SetPoint("TOPLEFT", f.invGroup, "TOPLEFT", 6, -54)
         f.invNoticeHint:SetWidth(328)
@@ -721,6 +730,17 @@ local function OpenEdit(raid, defaultKind)
                 if tc == 0 then
                     f.invTeamCheck:SetChecked(false)
                 end
+                if f.invPollCheck and f.pollPrefill then
+                    local hasVotes = type(f.pollPrefill.pollVotes) == "table" and #f.pollPrefill.pollVotes > 0
+                    local pollOn = on and hasVotes
+                    f.invPollCheck:SetAlpha(pollOn and 1 or 0.4)
+                    f.invPollCheck:EnableMouse(pollOn)
+                    f.invPollCheck:SetEnabled(pollOn)
+                    f.invPollLabel:SetAlpha(pollOn and 1 or 0.4)
+                    if not hasVotes then
+                        f.invPollCheck:SetChecked(false)
+                    end
+                end
             end
         end
         function f.ShowKind()
@@ -780,10 +800,20 @@ local function OpenEdit(raid, defaultKind)
                 end
             end
             local showInv = (not f.raidId) and (kind == "R") and IsLeader(OwnName())
+            local showPoll = showInv and (f.pollPrefill ~= nil)
             if f.invGroup then
                 f.invGroup:SetShown(showInv)
+                f.invGroup:SetHeight(showPoll and 118 or 92)
             end
-            f:SetHeight(showInv and 592 or 500)
+            if f.invPollCheck then
+                f.invPollCheck:SetShown(showPoll)
+                f.invPollLabel:SetShown(showPoll)
+            end
+            if f.invNoticeHint then
+                f.invNoticeHint:ClearAllPoints()
+                f.invNoticeHint:SetPoint("TOPLEFT", f.invGroup, "TOPLEFT", 6, showPoll and -80 or -54)
+            end
+            f:SetHeight(showPoll and 618 or (showInv and 592 or 500))
             f.UpdateFields()
         end
         f.error = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
@@ -869,10 +899,28 @@ local function OpenEdit(raid, defaultKind)
                     if invTeam and RP.InviteTeam and RP.GetOwnTeam then
                         RP.InviteTeam(nr, RP.GetOwnTeam())
                     end
+                    if k == 0 and f.pollPrefill and f.invPollCheck and f.invPollCheck:GetChecked()
+                        and type(f.pollPrefill.pollVotes) == "table" then
+                        local me = OwnName()
+                        for _, v in ipairs(f.pollPrefill.pollVotes) do
+                            if type(v) == "table" and (v.st == "Y" or v.st == "V") and type(v.name) == "string" and v.name ~= "" then
+                                if v.name == me then
+                                    Respond(nr, v.st, v.role)
+                                elseif RP.ApplyPollSignup then
+                                    RP.ApplyPollSignup(nr, v.name, v.role, v.st)
+                                end
+                            end
+                        end
+                    end
                 end
                 if k == 0 then
                     ok, id = okK, idK
                 end
+            end
+            local savedCb = f.pollPrefill and f.pollPrefill.onSaved or nil
+            f.pollPrefill = nil
+            if type(savedCb) == "function" and id then
+                pcall(savedCb, id)
             end
             if RP.Cal.Available() then
                 for _, rid in ipairs(ids) do
@@ -912,6 +960,7 @@ local function OpenEdit(raid, defaultKind)
     end
     local f = S.editDialog
     f.raidId = raid and raid.id or nil
+    f.pollPrefill = (not raid and type(prefill) == "table") and prefill or nil
     f.error:SetText("")
     f.series = false
     f.ShowSeries()
@@ -963,28 +1012,62 @@ local function OpenEdit(raid, defaultKind)
         if wantKind == "R" and not IsLeader(OwnName()) then
             wantKind = "D"
         end
+        if f.pollPrefill and IsLeader(OwnName()) then
+            wantKind = "R"
+        end
         f.kind = wantKind
         f.raidTitle, f.dungeonTitle = "", ""
         f.titleBox:SetText("")
-        if f.raidDrop then
-            f.raidDrop:SetValue(nil)
+        if f.pollPrefill and wantKind == "R" then
+            f.raidTitle = Clean(f.pollPrefill.raidTitle or "", K.TITLE_MAX)
+            if f.raidDrop then
+                f.raidDrop:SetValue(f.pollPrefill.raidKey or f.pollPrefill.raidTitle)
+            end
+            local t = Parts(tonumber(f.pollPrefill.ts) or Now())
+            f.date = { t.year, t.month, t.day }
+            f.hour:SetText(tostring(t.hour))
+            f.min:SetText(string.format("%02d", t.min))
+            f.noteBox:SetText(Clean(f.pollPrefill.note or "", K.NOTE_MAX))
+            if f.invKaderCheck then
+                f.invKaderCheck:SetChecked(false)
+            end
+            if f.invTeamCheck then
+                local teamList = RP.GetOwnTeam and RP.GetOwnTeam() or {}
+                f.invTeamCheck:SetChecked(#teamList > 0)
+            end
+            if f.invPollCheck and f.invPollLabel then
+                local yesCnt, maybeCnt = 0, 0
+                for _, v in ipairs(f.pollPrefill.pollVotes or {}) do
+                    if v.st == "Y" then
+                        yesCnt = yesCnt + 1
+                    elseif v.st == "V" then
+                        maybeCnt = maybeCnt + 1
+                    end
+                end
+                f.invPollLabel:SetText(string.format("Abstimmungs-Stimmen übernehmen (%d Ja, %d Vorl.)", yesCnt, maybeCnt))
+                f.invPollCheck:SetChecked(yesCnt + maybeCnt > 0)
+            end
+        else
+            if f.raidDrop then
+                f.raidDrop:SetValue(nil)
+            end
+            if f.dungeonDrop then
+                f.dungeonDrop:SetValue(nil)
+            end
+            local d = S.selDate or { S.viewYear, S.viewMonth, 1 }
+            f.date = { d[1], d[2], d[3] }
+            f.hour:SetText("20")
+            f.min:SetText("00")
+            f.noteBox:SetText("")
+            if f.invKaderCheck then
+                f.invKaderCheck:SetChecked(true)
+            end
+            if f.invTeamCheck then
+                f.invTeamCheck:SetChecked(false)
+            end
         end
-        if f.dungeonDrop then
-            f.dungeonDrop:SetValue(nil)
-        end
-        local d = S.selDate or { S.viewYear, S.viewMonth, 1 }
-        f.date = { d[1], d[2], d[3] }
-        f.hour:SetText("20")
-        f.min:SetText("00")
-        f.noteBox:SetText("")
         for _, role in ipairs(ROLE_ORDER) do
             f.need[role] = 0
-        end
-        if f.invKaderCheck then
-            f.invKaderCheck:SetChecked(true)
-        end
-        if f.invTeamCheck then
-            f.invTeamCheck:SetChecked(false)
         end
     end
     for _, role in ipairs(ROLE_ORDER) do
@@ -3189,8 +3272,20 @@ local function RefreshMenu()
         detail.syncCalBtn:SetShown(S.mode == "cal" and IsMember(OwnName()) and RP.Cal ~= nil and RP.Cal.Available())
     end
     local canTeams = (I.CanViewTeams and I.CanViewTeams(OwnName())) or IsLeader(OwnName())
-    if not canTeams and S.mode == "teams" then
+    if not canTeams and (S.mode == "teams" or S.mode == "polls") then
         S.mode = "R"
+    end
+    if detail.pollsBtn then
+        local showPollsBtn = canTeams and (S.mode == "teams" or S.mode == "polls")
+        detail.pollsBtn:SetShown(showPollsBtn)
+        if showPollsBtn then
+            local openCnt, unansweredCnt = 0, 0
+            if RP.GetPollBadgeCounts then
+                openCnt, unansweredCnt = RP.GetPollBadgeCounts()
+            end
+            detail.pollsBtn.label:SetText(openCnt > 0 and ("Terminabstimmung (" .. openCnt .. ")") or "Terminabstimmung")
+            detail.pollsBtn:SetLook(S.mode == "polls" and "active" or (unansweredCnt > 0 and "action" or "plain"))
+        end
     end
     local counts = CountsByKind()
     local total = counts.R + counts.D + counts.Q + counts.G
@@ -3207,7 +3302,7 @@ local function RefreshMenu()
             n = id == "cal" and total or counts[id] or 0
         end
         b.count:SetText(tostring(n))
-        local active = id == S.mode
+        local active = (id == S.mode) or (id == "teams" and S.mode == "polls")
         b:SetLook(active and "active" or "plain")
         b.label:SetTextColor(active and 1 or 0.80, active and 0.82 or 0.82, active and 0.30 or 0.74)
         b.count:SetTextColor(n > 0 and 1 or 0.50, n > 0 and 0.82 or 0.52, n > 0 and 0.30 or 0.48)
@@ -3240,11 +3335,15 @@ RefreshAll = function()
     end
     local showCal = S.mode == "cal"
     local showTeams = S.mode == "teams"
+    local showPolls = S.mode == "polls"
     S.calView:SetShown(showCal)
     if S.teamsView then
         S.teamsView:SetShown(showTeams)
     end
-    board.panel:SetShown(not showCal and not showTeams)
+    if S.pollsView then
+        S.pollsView:SetShown(showPolls)
+    end
+    board.panel:SetShown(not showCal and not showTeams and not showPolls)
     if showTeams then
         for _, key in ipairs(LW.order) do
             if LW.wins[key] then
@@ -3253,6 +3352,17 @@ RefreshAll = function()
         end
         if type(RP.RefreshTeamsView) == "function" then
             RP.RefreshTeamsView()
+        end
+        return
+    end
+    if showPolls then
+        for _, key in ipairs(LW.order) do
+            if LW.wins[key] then
+                LW.wins[key]:Hide()
+            end
+        end
+        if type(RP.RefreshPollsView) == "function" then
+            RP.RefreshPollsView()
         end
         return
     end
@@ -3394,6 +3504,15 @@ local function Build(parent)
     end)
     SetTip(detail.syncCalBtn, "Termine synchronisieren", "Öffnet die Übersicht deiner kommenden Termine zum Abgleich mit dem WoW-Ingame-Kalender.")
     detail.syncCalBtn:Hide()
+    detail.pollsBtn = MakeButton(m, "Terminabstimmung", K.MENU_W, 34)
+    detail.pollsBtn:SetPoint("BOTTOMLEFT", detail.newBtn, "TOPLEFT", 0, 6)
+    detail.pollsBtn.label:SetFontObject("AeternumGameFontNormal")
+    detail.pollsBtn:SetLook("plain")
+    detail.pollsBtn:SetScript("OnClick", function()
+        SwitchMode("polls")
+    end)
+    SetTip(detail.pollsBtn, "Terminabstimmung", "Abstimmung zur Terminsuche für dein Raid-Team öffnen.")
+    detail.pollsBtn:Hide()
 
     -- Inhaltsbereich rechts neben dem Menü
     local area = CreateFrame("Frame", nil, parent)
@@ -3406,6 +3525,14 @@ local function Build(parent)
     S.teamsView:Hide()
     if type(RP.BuildTeamsView) == "function" then
         RP.BuildTeamsView(S.teamsView)
+    end
+
+    -- Terminabstimmung Ansicht (unter Raid-Teams)
+    S.pollsView = CreateFrame("Frame", nil, area)
+    S.pollsView:SetAllPoints(area)
+    S.pollsView:Hide()
+    if type(RP.BuildPollsView) == "function" then
+        RP.BuildPollsView(S.pollsView)
     end
 
     -- Kalenderansicht (füllt den ganzen Bereich)
@@ -4052,6 +4179,36 @@ function RP.OpenTeams()
     ns.UI:OpenTab(K.MODULE_ID)
     RefreshAll()
 end
+
+function RP.OpenPolls(pollId)
+    if not ((I.CanViewTeams and I.CanViewTeams(OwnName())) or IsLeader(OwnName())) then
+        return
+    end
+    S.mode = "polls"
+    S.selRaidId = nil
+    if pollId and type(RP.SelectPoll) == "function" then
+        RP.SelectPoll(pollId)
+    end
+    ns.UI:OpenTab(K.MODULE_ID)
+    RefreshAll()
+end
+
+function RP.BackToTeams()
+    S.mode = "teams"
+    S.selRaidId = nil
+    RefreshAll()
+end
+
+function RP.OpenEditWithPrefill(prefill)
+    OpenEdit(nil, "R", prefill)
+end
+
+RP.RefreshUI = RefreshAll
+RP.OpenDatePicker = OpenDatePicker
+RP.CloseDatePicker = CloseDatePicker
+RP.DateText = DateText
+RP.MakeInput = MakeInput
+RP.HoldRepeat = HoldRepeat
 
 -- Position und Größe der Listenfenster mit den übrigen Anzeige-Einstellungen zurücksetzen
 if type(ns.RegisterUIReset) == "function" then
