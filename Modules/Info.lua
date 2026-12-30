@@ -225,12 +225,12 @@ local function Build(parent)
     local infoPanel = CreateFrame("Frame", nil, parent, panelTemplate)
     infoPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
     infoPanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -338, 0)
-    infoPanel:SetHeight(186)
+    infoPanel:SetHeight(210)
 
     -- eigener Bereich rechts daneben: Wünsche, Probleme, Kritik an die Gildenleitung
     local feedbackPanel = CreateFrame("Frame", nil, parent, panelTemplate)
     feedbackPanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
-    feedbackPanel:SetSize(330, 186)
+    feedbackPanel:SetSize(330, 210)
     if type(feedbackPanel.SetBackdrop) == "function" then
         feedbackPanel:SetBackdrop({
             bgFile = "Interface\\Buttons\\WHITE8x8",
@@ -288,16 +288,31 @@ local function Build(parent)
         infoPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
     end
 
-    local discordLabel = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    discordLabel:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, -12)
-    discordLabel:SetText("Discord:")
-    discordLabel:SetTextColor(0.72, 0.77, 0.63)
+    local discordHeading = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    discordHeading:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, -12)
+    discordHeading:SetText("Discord")
+    discordHeading:SetTextColor(0.72, 0.77, 0.63)
+
+    local discordHeaderLine = infoPanel:CreateTexture(nil, "ARTWORK")
+    discordHeaderLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    discordHeaderLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
+    discordHeaderLine:SetHeight(ns:PixelSize(discordHeaderLine))
+    discordHeaderLine:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 10, -34)
+    discordHeaderLine:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -10, -34)
 
     local discordBox = CreateFrame("EditBox", "AeternumInfoDiscordBox", infoPanel, "InputBoxTemplate")
-    discordBox:SetSize(260, 22)
-    discordBox:SetPoint("LEFT", discordLabel, "RIGHT", 10, 0)
+    discordBox:SetSize(240, 22)
+    discordBox:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 16, -42)
     discordBox:SetAutoFocus(false)
     discordBox:SetText(DISCORD_URL)
+
+    local copyHint = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    copyHint:SetPoint("LEFT", discordBox, "RIGHT", 10, 0)
+    copyHint:SetPoint("RIGHT", infoPanel, "RIGHT", -12, 0)
+    copyHint:SetJustifyH("LEFT")
+    copyHint:SetWordWrap(false)
+    copyHint:SetText("Klicken & Strg+C zum Kopieren")
+    copyHint:SetTextColor(0.66, 0.70, 0.58)
 
     local isRestoringUrl = false
 
@@ -330,22 +345,22 @@ local function Build(parent)
     end)
 
     local hintText = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    hintText:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, -38)
-    hintText:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -12, -38)
+    hintText:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, -70)
+    hintText:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -12, -70)
     hintText:SetJustifyH("LEFT")
     hintText:SetWordWrap(false)
-    hintText:SetText("Klicken & Strg+C zum Kopieren — Freischaltcode ingame in der Gildeninfo")
+    hintText:SetText("Freischalt-Code für Discord findet ihr in der Gildeninfo (J) im Spiel")
     hintText:SetTextColor(0.75, 0.78, 0.70)
 
     local divider = infoPanel:CreateTexture(nil, "ARTWORK")
     divider:SetTexture("Interface\\Buttons\\WHITE8x8")
     divider:SetVertexColor(0.29, 0.33, 0.31, 0.75)
     divider:SetHeight(ns:PixelSize(divider))
-    divider:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 10, -58)
-    divider:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -10, -58)
+    divider:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 10, -92)
+    divider:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -10, -92)
 
     for idx, lineText in ipairs(INFO_LINES) do
-        local lineY = -66 - ((idx - 1) * 22)
+        local lineY = -100 - ((idx - 1) * 20)
         local line = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         line:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, lineY)
         line:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -12, lineY)
@@ -356,17 +371,17 @@ local function Build(parent)
     end
 
     local contactsHeading = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    contactsHeading:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -194)
+    contactsHeading:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -218)
     contactsHeading:SetText("Aktuell online (Ansprechpartner)")
     contactsHeading:SetTextColor(0.72, 0.77, 0.63)
 
     countText = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    countText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -194)
+    countText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -218)
     countText:SetJustifyH("RIGHT")
     countText:SetTextColor(0.75, 0.78, 0.70)
 
     local listPanel = CreateFrame("Frame", nil, parent, panelTemplate)
-    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -214)
+    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -238)
     listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 92)
 
     if type(listPanel.SetBackdrop) == "function" then

@@ -28,8 +28,9 @@ K.OFFICER_RANKS = { ["Gildenmeister"] = true, ["Offizier"] = true }
 -- Zusätzlich wie Gildenmeister/Raid-Lead behandelt (zum Testen des Terminplaners)
 K.EXTRA_LEADERS = {}
 ns.TestLeaders = K.EXTRA_LEADERS -- leer; Testcharaktere hier eintragen (wirkt auch im Support)
--- Standard-Einladezielgruppe "Gesamter Raid-Kader"
-K.KADER_RANKS = { ["Raid-Kader"] = true }
+-- Standard-Einladezielgruppe "Gesamter Raid-Kader" (inkl. höherer Ränge bis Gildenmeister;
+-- primär dynamisch über ns:IsRaidKader / rankIndex, hier als Fallback)
+K.KADER_RANKS = { ["Gildenmeister"] = true, ["Offizier"] = true, ["Raid-Lead"] = true, ["Gildenbanker"] = true, ["Raid-Kader"] = true }
 -- Automatisch "Zur Kenntnisnahme" bei neuen Raids (außer wenn selbst im eingeladenen Raid-Team)
 K.NOTICE_RANKS = { ["Gildenmeister"] = true, ["Offizier"] = true, ["Raid-Lead"] = true, ["Gildenbanker"] = true }
 
@@ -282,8 +283,11 @@ local function IsOfficerOrGM(name)
 end
 
 local function IsKaderRank(name)
-    local rank = RankOf(name)
-    return rank ~= nil and K.KADER_RANKS[rank] == true
+    if type(ns.IsRaidKader) == "function" then
+        return ns:IsRaidKader(name)
+    end
+    local rank, index = RankOf(name)
+    return index == 0 or (rank ~= nil and K.KADER_RANKS[rank] == true)
 end
 
 local function IsNoticeRank(name)

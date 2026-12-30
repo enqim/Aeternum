@@ -22,7 +22,7 @@ local C = {
     MAX_PER_DAY = 8,
     MAX_KEEP_DAYS = 60,
     MAX_KEEP_ENTRIES = 400,
-    MAX_ACTORS = 25,
+    MAX_ACTORS = 40,
     MAX_DETAILS = 30,
     MAX_TITLE_CHARS = 140,
     MAX_DETAIL_CHARS = 120,
@@ -39,8 +39,8 @@ local C = {
     MAX_REQ_ENTRIES = 60,
     MANUAL_RANKS = { ["Gildenmeister"] = true, ["Offizier"] = true },
     CLASS_MOUNTS = {
-        [23214] = "Streitross",
-        [23161] = "Schreckensross",
+        [23214] = { name = "Streitross", class = "PALADIN", minLevel = 60 },
+        [23161] = { name = "Schreckensross", class = "WARLOCK", minLevel = 60 },
     },
     KEY_CATEGORIES = {
         ["Raids"] = true,
@@ -122,6 +122,7 @@ local S = {
     syncResponders = {},
     helloSeen = {},
     reqServed = {},
+    overflowSeen = {},
     evFrame = nil,
 }
 
@@ -249,6 +250,20 @@ local function OwnName()
         return ns:StripRealm(ns:GetOwnName() or "")
     end
     return ""
+end
+
+local function HasResolvedOwnName()
+    return ns and type(ns.HasResolvedOwnName) == "function" and ns:HasResolvedOwnName() == true
+end
+
+local function CleanupShortNameBucket(tbl, fullName)
+    if type(tbl) ~= "table" or type(fullName) ~= "string" then
+        return
+    end
+    local first = fullName:match("^%S+")
+    if first and first ~= "" and first ~= fullName and tbl[first] ~= nil then
+        tbl[first] = nil
+    end
 end
 
 local function IsOwnGuildMember()
@@ -493,7 +508,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Set-Union Merge für Sammel- & Einzel-Ereignisse
 
-local function MergeActors(dst, src)
+local function MergeActors(dst, src, overflowKey)
     local seen = {}
     for _, a in ipairs(dst) do
         if type(a) == "table" and type(a.name) == "string" and a.name ~= "" then
@@ -501,6 +516,7 @@ local function MergeActors(dst, src)
         end
     end
     local changed = false
+    local overflow = 0
     for _, a in ipairs(src or {}) do
         if type(a) == "table" and type(a.name) == "string" and a.name ~= "" then
             local cls = type(a.class) == "string" and a.class or ""
@@ -515,10 +531,20 @@ local function MergeActors(dst, src)
                 dst[#dst + 1] = copy
                 seen[a.name] = copy
                 changed = true
+            elseif overflowKey then
+                local bucket = S.overflowSeen[overflowKey]
+                if not bucket then
+                    bucket = {}
+                    S.overflowSeen[overflowKey] = bucket
+                end
+                if not bucket[a.name] then
+                    bucket[a.name] = true
+                    overflow = overflow + 1
+                end
             end
         end
     end
-    return changed
+    return changed, overflow
 end
 
 local function MergeDetails(dst, src)
@@ -577,6 +603,7 @@ local function MergeEntry(incoming, fromSync)
     local customText = (type(incoming.customText) == "string" and incoming.customText ~= "")
         and TrimUTF8(incoming.customText, C.MAX_TITLE_CHARS) or nil
 
+    local incCount = math.floor(tonumber(incoming.actorCount) or 0)
     local existing = db.entries[key]
     local changed = false
     if not existing then
@@ -593,14 +620,26 @@ local function MergeEntry(incoming, fromSync)
             actors = {},
             details = {},
         }
-        MergeActors(entry.actors, incoming.actors)
+        local _, overflow = MergeActors(entry.actors, incoming.actors, not fromSync and key or nil)
+        local totalCount = math.max(#entry.actors + overflow, incCount)
+        entry.actorCount = (totalCount > #entry.actors) and totalCount or nil
         MergeDetails(entry.details, incoming.details)
         db.entries[key] = entry
         existing = entry
         changed = true
     else
-        if MergeActors(existing.actors, incoming.actors) then
+        local actorsChanged, overflow = MergeActors(existing.actors, incoming.actors, not fromSync and key or nil)
+        if actorsChanged then
             changed = true
+        end
+        local prevCount = math.max(#existing.actors, math.floor(tonumber(existing.actorCount) or 0))
+        local newCount = math.max(prevCount + (not fromSync and overflow or 0), incCount, #existing.actors)
+        local storedCount = tonumber(existing.actorCount) or #existing.actors
+        if newCount > storedCount then
+            existing.actorCount = (newCount > #existing.actors) and newCount or nil
+            changed = true
+        elseif existing.actorCount and existing.actorCount <= #existing.actors then
+            existing.actorCount = nil
         end
         if MergeDetails(existing.details, incoming.details) then
             changed = true
@@ -651,7 +690,12 @@ local function SerializePayload(entry)
             detailParts[#detailParts + 1] = Escape(d)
         end
     end
-    return Escape(entry.title or "") .. "|" .. table.concat(actorParts, ";") .. "|" .. table.concat(detailParts, "~") .. "|" .. Escape(entry.customText or "")
+    local base = Escape(entry.title or "") .. "|" .. table.concat(actorParts, ";") .. "|" .. table.concat(detailParts, "~") .. "|" .. Escape(entry.customText or "")
+    local actorCount = math.floor(tonumber(entry.actorCount) or 0)
+    if actorCount > #(entry.actors or {}) then
+        return base .. "|" .. tostring(actorCount)
+    end
+    return base
 end
 
 local function DeserializePayload(payload)
@@ -680,7 +724,8 @@ local function DeserializePayload(payload)
         end
     end
     local customText = (parts[4] and parts[4] ~= "") and Unescape(parts[4]) or nil
-    return title, actors, details, customText
+    local actorCount = tonumber(parts[5])
+    return title, actors, details, customText, actorCount
 end
 
 local function SendEntry(entry, channel, target)
@@ -860,7 +905,7 @@ local function HandleEntry(parts, channel, shortSender)
         end
     end
     local function Commit(rawPayload)
-        local title, actors, details, customText = DeserializePayload(rawPayload)
+        local title, actors, details, customText, actorCount = DeserializePayload(rawPayload)
         if channel == "GUILD" then
             local db = GetDB()
             local existing = db and db.entries[dedupKey] or nil
@@ -882,6 +927,7 @@ local function HandleEntry(parts, channel, shortSender)
             title = title,
             customText = customText,
             actors = actors,
+            actorCount = actorCount,
             details = details,
         }, true)
     end
@@ -1339,13 +1385,14 @@ end
 
 -- Prio 3 Beruf auf 300 (von lua/Professions.lua)
 function CH:OnOwnProfessionsScanned(ownName, profs)
-    if not IsOwnGuildMember() or type(ownName) ~= "string" or ownName == "" or type(profs) ~= "table" then
+    if not IsOwnGuildMember() or not HasResolvedOwnName() or type(ownName) ~= "string" or ownName == "" or type(profs) ~= "table" then
         return
     end
     local st = GetState()
     if not st then
         return
     end
+    CleanupShortNameBucket(st.ownProf300, ownName)
     local prev = st.ownProf300[ownName]
     local isFirst = (type(prev) ~= "table")
     local cur = {}
@@ -1377,13 +1424,14 @@ end
 
 -- Prio 2 Raid-/Endgame-Schlüssel (von lua/Keys.lua, nur Raids & Endgame 50–60)
 function CH:OnOwnKeysScanned(ownName, mask)
-    if not IsOwnGuildMember() or type(ownName) ~= "string" or ownName == "" or not ns.Keys then
+    if not IsOwnGuildMember() or not HasResolvedOwnName() or type(ownName) ~= "string" or ownName == "" or not ns.Keys then
         return
     end
     local st = GetState()
     if not st then
         return
     end
+    CleanupShortNameBucket(st.ownKeys, ownName)
     mask = math.floor(tonumber(mask) or 0)
     local prev = st.ownKeys[ownName]
     st.ownKeys[ownName] = mask
@@ -1419,7 +1467,7 @@ end
 -- Live Event-Handler (Level 60, Mounts, T1 BiS-Loot, Episches Rezept, Gildenbeitritt)
 
 local function CheckOwnMounts()
-    if not IsOwnGuildMember() then
+    if not IsOwnGuildMember() or not HasResolvedOwnName() then
         return
     end
     local own = OwnName()
@@ -1427,27 +1475,45 @@ local function CheckOwnMounts()
     if own == "" or not st then
         return
     end
+    local playerClass = nil
+    if type(UnitClass) == "function" then
+        local _, tok = UnitClass("player")
+        if type(tok) == "string" and tok ~= "" then
+            playerClass = tok
+        end
+    end
+    local playerLevel = (type(UnitLevel) == "function" and tonumber(UnitLevel("player"))) or 0
+    if not playerClass or playerLevel <= 0 then
+        return
+    end
+    CleanupShortNameBucket(st.ownMounts, own)
+    CleanupShortNameBucket(st.ownKeys, own)
+    CleanupShortNameBucket(st.ownProf300, own)
     local prev = st.ownMounts[own]
     local isFirst = (type(prev) ~= "table")
     local cur = {}
-    for spellId, mountName in pairs(C.CLASS_MOUNTS) do
-        local known = IsSpellKnownSafe(spellId)
-        cur[spellId] = known
-        if not isFirst and known and not prev[spellId] then
-            local ts = Now()
-            local dStr = DateLocal(ts)
-            RecordLocal({
-                dedupKey = dStr .. ":MOUNT:" .. tostring(spellId) .. ":" .. Slug(own),
-                date = dStr,
-                timestamp = ts,
-                updatedAt = ts,
-                priority = 4,
-                category = "MOUNT",
-                kind = "CLASS_MOUNT",
-                title = mountName,
-                actors = { { name = own, class = ResolveClass(own) } },
-                details = { mountName },
-            })
+    for spellId, info in pairs(C.CLASS_MOUNTS) do
+        if playerClass == info.class then
+            local known = IsSpellKnownSafe(spellId)
+            cur[spellId] = known
+            if not isFirst and known and not prev[spellId] and playerLevel >= (info.minLevel or 60) then
+                local ts = Now()
+                local dStr = DateLocal(ts)
+                RecordLocal({
+                    dedupKey = dStr .. ":MOUNT:" .. tostring(spellId) .. ":" .. Slug(own),
+                    date = dStr,
+                    timestamp = ts,
+                    updatedAt = ts,
+                    priority = 4,
+                    category = "MOUNT",
+                    kind = "CLASS_MOUNT",
+                    title = info.name,
+                    actors = { { name = own, class = playerClass } },
+                    details = { info.name },
+                })
+            end
+        else
+            cur[spellId] = false
         end
     end
     st.ownMounts[own] = cur
@@ -1563,7 +1629,7 @@ local function OnSystemMessage(msg)
                     kind = "GUILD_JOIN",
                     title = "Neuzugänge",
                     actors = { { name = name, class = ResolveClass(name) } },
-                    details = { name },
+                    details = {},
                 })
             end
             return
@@ -1604,19 +1670,20 @@ end
 -- ---------------------------------------------------------------------------
 -- Formatierung (kompaktes 1-Satz-Format) & Abfrage-API
 
-local function JoinNamesColored(actors, maxInline)
+local function JoinNamesColored(actors, maxInline, totalCount)
     maxInline = maxInline or 3
     if type(actors) ~= "table" or #actors == 0 then
         return "Die Gilde"
     end
+    local total = math.max(#actors, math.floor(tonumber(totalCount) or 0))
     local parts = {}
     local limit = math.min(#actors, maxInline)
     for i = 1, limit do
         parts[#parts + 1] = ColoredActor(actors[i])
     end
     local text = table.concat(parts, ", ")
-    if #actors > maxInline then
-        text = text .. string.format(" (+%d weitere)", #actors - maxInline)
+    if total > limit then
+        text = text .. string.format(" (+%d weitere)", total - limit)
     end
     return text
 end
@@ -1630,9 +1697,10 @@ function CH:FormatEntry(entry)
     end
     local kind = entry.kind
     local actors = entry.actors or {}
+    local totalActors = math.max(#actors, math.floor(tonumber(entry.actorCount) or 0))
     local details = entry.details or {}
     if kind == "RAID_FIRSTKILL" then
-        return string.format("Gilden-Firstkill: |cffffd14d%s|r wurde bezwungen (%d Gildenmitglieder).", entry.title or "Boss", #actors)
+        return string.format("Gilden-Firstkill: |cffffd14d%s|r wurde bezwungen (%d Gildenmitglieder).", entry.title or "Boss", totalActors)
     elseif kind == "MANUAL" then
         local by = actors[1] and ColoredActor(actors[1]) or ""
         return (entry.title or "") .. (by ~= "" and (" |cff8a9080(" .. by .. ")|r") or "")
@@ -1640,10 +1708,10 @@ function CH:FormatEntry(entry)
         local n = #details
         return string.format("Raid-Fortschritt in |cffe6eadc%s|r: %d %s besiegt.", entry.title or "Raid", n, n == 1 and "Boss" or "Bosse")
     elseif kind == "LEVEL_60" then
-        if #actors <= 2 then
-            return JoinNamesColored(actors, 2) .. (#actors == 1 and " hat Level 60 erreicht!" or " haben Level 60 erreicht!")
+        if totalActors <= 2 then
+            return JoinNamesColored(actors, 2, totalActors) .. (totalActors == 1 and " hat Level 60 erreicht!" or " haben Level 60 erreicht!")
         end
-        return string.format("%d Gildenmitglieder haben Level 60 erreicht: %s.", #actors, JoinNamesColored(actors, 3))
+        return string.format("%d Gildenmitglieder haben Level 60 erreicht: %s.", totalActors, JoinNamesColored(actors, 3, totalActors))
     elseif kind == "CLASS_MOUNT" then
         return string.format("%s hat das epische Klassenmount |cffcc8cff%s|r erhalten!", ColoredActor(actors[1]), entry.title or "Mount")
     elseif kind == "BIS_LOOT" then
@@ -1651,9 +1719,9 @@ function CH:FormatEntry(entry)
             local idStr, who, itemName = tostring(details[1]):match("^(%d+):([^:]+):(.+)$")
             local cls = ResolveClass(who or "")
             local nm = (itemName or details[1])
-            return string.format("%s hat T1-BiS |cffa335ee%s|r erbeutet!", who and (ClassHex(cls) .. who .. "|r") or JoinNamesColored(actors, 1), nm)
+            return string.format("%s hat T1-BiS |cffa335ee%s|r erbeutet!", who and (ClassHex(cls) .. who .. "|r") or JoinNamesColored(actors, 1, totalActors), nm)
         end
-        return string.format("%d T1-BiS-Gegenstände wurden erbeutet (%s).", #details, JoinNamesColored(actors, 3))
+        return string.format("%d T1-BiS-Gegenstände wurden erbeutet (%s).", #details, JoinNamesColored(actors, 3, totalActors))
     elseif kind == "PROF_300" then
         if #details == 1 then
             local who, rest = tostring(details[1]):match("^([^:]+):%s*(.+)$")
@@ -1661,7 +1729,7 @@ function CH:FormatEntry(entry)
                 return string.format("%s hat |cff73e68c%s|r erreicht.", ClassHex(ResolveClass(who)) .. who .. "|r", rest)
             end
         end
-        return string.format("%d Meister-Berufe (300) erreicht: %s.", #details, JoinNamesColored(actors, 3))
+        return string.format("%d Meister-Berufe (300) erreicht: %s.", #details, JoinNamesColored(actors, 3, totalActors))
     elseif kind == "EPIC_RECIPE" then
         if #details == 1 then
             local who, rest = tostring(details[1]):match("^([^:]+):%s*(.+)$")
@@ -1669,7 +1737,7 @@ function CH:FormatEntry(entry)
                 return string.format("%s hat das epische Rezept |cffa335ee%s|r erlernt.", ClassHex(ResolveClass(who)) .. who .. "|r", rest)
             end
         end
-        return string.format("%d epische Rezepte wurden erlernt (%s).", #details, JoinNamesColored(actors, 3))
+        return string.format("%d epische Rezepte wurden erlernt (%s).", #details, JoinNamesColored(actors, 3, totalActors))
     elseif kind == "KEY_GAINED" then
         if #details == 1 then
             local who, rest = tostring(details[1]):match("^([^:]+):%s*(.+)$")
@@ -1677,12 +1745,12 @@ function CH:FormatEntry(entry)
                 return string.format("%s hat |cfff2d173%s|r erhalten.", ClassHex(ResolveClass(who)) .. who .. "|r", rest)
             end
         end
-        return string.format("%d neue Raid-/Endgame-Schlüssel erhalten (%s).", #details, JoinNamesColored(actors, 3))
+        return string.format("%d neue Raid-/Endgame-Schlüssel erhalten (%s).", #details, JoinNamesColored(actors, 3, totalActors))
     elseif kind == "GUILD_JOIN" then
-        if #actors == 1 then
+        if totalActors == 1 then
             return ColoredActor(actors[1]) .. " ist der Gilde beigetreten."
         end
-        return string.format("%d neue Mitglieder sind beigetreten: %s.", #actors, JoinNamesColored(actors, 3))
+        return string.format("%d neue Mitglieder sind beigetreten: %s.", totalActors, JoinNamesColored(actors, 3, totalActors))
     end
     return entry.title or ""
 end
@@ -1834,6 +1902,7 @@ function CH:Init()
     end
     if ns and type(ns.RegisterRosterListener) == "function" then
         ns:RegisterRosterListener(CheckRosterLevel60)
+        ns:RegisterRosterListener(CheckOwnMounts)
     end
 
     local f = CreateFrame("Frame")

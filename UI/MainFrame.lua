@@ -947,7 +947,11 @@ function ns.UI:CreateClassDropdown(parent, width, initial, onChange)
             if not seen[token] then
                 seen[token] = true
                 local r, g, b = ns:GetClassColor(token, nil, 0.87, 0.89, 0.83)
-                list[#list + 1] = { key = token, label = roster.classLocal[name] or token, r = r, g = g, b = b }
+                list[#list + 1] = {
+                    key = token,
+                    label = (type(LOCALIZED_CLASS_NAMES_MALE) == "table" and LOCALIZED_CLASS_NAMES_MALE[token]) or roster.classLocal[name] or token,
+                    r = r, g = g, b = b,
+                }
             end
         end
         table.sort(list, function(x, y)

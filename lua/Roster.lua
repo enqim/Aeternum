@@ -24,6 +24,14 @@ local PURE_DD_CLASSES = {
     ROGUE = true,
 }
 
+local KADER_FALLBACK_RANKS = {
+    ["Gildenmeister"] = true,
+    ["Offizier"] = true,
+    ["Raid-Lead"] = true,
+    ["Gildenbanker"] = true,
+    ["Raid-Kader"] = true,
+}
+
 local rosterInitialized = false
 local snap = nil
 local dirty = true
@@ -69,6 +77,7 @@ local function Build()
         firstNameMap = {},
         byGuid = {},
         ownName = nil,
+        kaderMaxIndex = nil,
     }
 
     if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
@@ -113,6 +122,9 @@ local function Build()
                     s.rank[short] = rank
                     if type(rankIndex) == "number" then
                         s.rankIndex[short] = rankIndex
+                        if rank == "Raid-Kader" then
+                            s.kaderMaxIndex = rankIndex
+                        end
                     end
                 end
                 if type(level) == "number" and level > 0 then
@@ -239,6 +251,24 @@ function ns:IsGuildMember(charName)
     end
     local s = self:GetRoster(30)
     return s.loaded and s.set[shortName] == true
+end
+
+-- Raid-Kader ist ein Ingame-Rang und umfasst automatisch alle höherwertigen Ränge bis zum Gildenmeister.
+function ns:IsRaidKader(charName)
+    local shortName = self:StripRealm(charName)
+    if shortName == "" then
+        return false
+    end
+    local s = self:GetRoster(30)
+    if not s or not s.loaded then
+        return false
+    end
+    local idx = s.rankIndex and s.rankIndex[shortName]
+    local rank = s.rank and s.rank[shortName]
+    if s.kaderMaxIndex ~= nil and type(idx) == "number" then
+        return idx <= s.kaderMaxIndex
+    end
+    return idx == 0 or (rank ~= nil and KADER_FALLBACK_RANKS[rank] == true)
 end
 
 function ns:ResolveGuildMemberName(rawName)

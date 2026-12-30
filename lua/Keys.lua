@@ -61,6 +61,7 @@ local revision = 0
 local isBankOpen = false
 local pendingUpdate = false
 local syncStarted = false
+local ownSyncedOnce = false
 local syncCollecting = false
 local syncResponders = {}
 local helloSeen = {}
@@ -147,6 +148,10 @@ local function OwnKey()
         end
     end
     return nil
+end
+
+local function HasResolvedOwnName()
+    return ns and type(ns.HasResolvedOwnName) == "function" and ns:HasResolvedOwnName() == true
 end
 
 local function IsOwnGuildMember()
@@ -463,6 +468,15 @@ local function ScanOwnKeys(ownName, bankOpen)
     return BitOr(charMask, bankOnlyMask)
 end
 
+local LOCKPICK_NAMES = {
+    ["schlossknacken"] = true,
+    ["schlösserknacken"] = true,
+    ["schlösser knacken"] = true,
+    ["schloss knacken"] = true,
+    ["lockpicking"] = true,
+    ["pick lock"] = true,
+}
+
 local function ScanOwnLockpicking(prevLp)
     if type(UnitClass) ~= "function" then
         return 0
@@ -471,23 +485,89 @@ local function ScanOwnLockpicking(prevLp)
     if classToken ~= "ROGUE" then
         return 0
     end
-    if type(GetNumSkillLines) ~= "function" or type(GetSkillLineInfo) ~= "function" then
-        return prevLp or 0
-    end
-    local num = GetNumSkillLines() or 0
-    if num <= 0 then
-        return prevLp or 0
-    end
-    for i = 1, num do
-        local name, isHeader, _, rank = GetSkillLineInfo(i)
-        if not isHeader and type(name) == "string" then
-            local low = name:lower()
-            if low == "schlossknacken" or low == "lockpicking" then
-                return math.max(0, math.min(MAX_LP, math.floor(tonumber(rank) or 0)))
+
+    -- Methode 1: Klassische Fertigkeitenliste (inkl. kurzzeitig eingeklappte Überschriften öffnen)
+    if type(GetNumSkillLines) == "function" and type(GetSkillLineInfo) == "function" then
+        local num = GetNumSkillLines() or 0
+        if num > 0 then
+            local skillFrameOpen = SkillFrame and type(SkillFrame.IsShown) == "function" and SkillFrame:IsShown()
+            local collapsedIndices = {}
+            if not skillFrameOpen and type(ExpandSkillHeader) == "function" and type(CollapseSkillHeader) == "function" then
+                for i = 1, num do
+                    local _, isHeader, isExpanded = GetSkillLineInfo(i)
+                    if isHeader and not isExpanded then
+                        collapsedIndices[#collapsedIndices + 1] = i
+                    end
+                end
+                if #collapsedIndices > 0 then
+                    pcall(ExpandSkillHeader, 0)
+                    num = GetNumSkillLines() or num
+                end
+            end
+
+            local foundRank = nil
+            for i = 1, num do
+                local name, isHeader, _, rank = GetSkillLineInfo(i)
+                if not isHeader and type(name) == "string" then
+                    local low = (ns and type(ns.LowerUTF8) == "function") and ns:LowerUTF8(name) or name:lower()
+                    if LOCKPICK_NAMES[low] then
+                        foundRank = math.max(0, math.min(MAX_LP, math.floor(tonumber(rank) or 0)))
+                        break
+                    end
+                end
+            end
+
+            if #collapsedIndices > 0 and type(CollapseSkillHeader) == "function" then
+                for idx = #collapsedIndices, 1, -1 do
+                    pcall(CollapseSkillHeader, collapsedIndices[idx])
+                end
+            end
+
+            if foundRank ~= nil then
+                return foundRank
             end
         end
     end
-    return 0
+
+    -- Methode 2: Zauberbasierte Abfrage für WoW: Forever / Clients ohne SkillLine-API (Spell 1804 = Schlossknacken)
+    local knowsSpell = false
+    if type(IsSpellKnown) == "function" then
+        local ok, res = pcall(IsSpellKnown, 1804)
+        knowsSpell = ok and res == true
+    end
+    if not knowsSpell and type(IsPlayerSpell) == "function" then
+        local ok, res = pcall(IsPlayerSpell, 1804)
+        knowsSpell = ok and res == true
+    end
+    if knowsSpell then
+        local desc = nil
+        if C_Spell and type(C_Spell.GetSpellDescription) == "function" then
+            local ok, d = pcall(C_Spell.GetSpellDescription, 1804)
+            if ok and type(d) == "string" then
+                desc = d
+            end
+        elseif type(GetSpellDescription) == "function" then
+            local ok, d = pcall(GetSpellDescription, 1804)
+            if ok and type(d) == "string" then
+                desc = d
+            end
+        end
+        if type(desc) == "string" and desc ~= "" then
+            local numStr = desc:match("bis zu%s+(%d+)") or desc:match("up to%s+(%d+)") or desc:match("(%d+)")
+            local parsed = tonumber(numStr)
+            if parsed and parsed >= 1 and parsed <= 300 then
+                return math.floor(parsed)
+            end
+        end
+        if type(GetNumSkillLines) ~= "function" then
+            local lvl = (type(UnitLevel) == "function" and tonumber(UnitLevel("player"))) or 0
+            if lvl >= 16 then
+                return math.min(300, lvl * 5)
+            end
+        end
+    end
+
+    return prevLp or 0
 end
 
 local function SerializeKey(name, rec)
@@ -502,10 +582,26 @@ local function SerializeKey(name, rec)
 end
 
 local function SaveOwnKeys(force)
+    if not HasResolvedOwnName() then
+        return false
+    end
     local own = OwnKey()
     local store = GetStore()
     if not own or not store then
         return false
+    end
+    local first = own:match("^%S+")
+    if first and first ~= "" and first ~= own then
+        if store[first] ~= nil then
+            store[first] = nil
+        end
+        local bankStore = GetBankStore()
+        if bankStore and bankStore[first] ~= nil then
+            if bankStore[own] == nil then
+                bankStore[own] = bankStore[first]
+            end
+            bankStore[first] = nil
+        end
     end
     local prev = type(store[own]) == "table" and store[own] or nil
     local mask = ScanOwnKeys(own, isBankOpen)
@@ -533,7 +629,7 @@ local function SaveOwnKeys(force)
 end
 
 local function SendOwnKeysNow()
-    if not ns.Sync or not IsOwnGuildMember() then
+    if not ns.Sync or not IsOwnGuildMember() or not HasResolvedOwnName() then
         return
     end
     local own = OwnKey()
@@ -542,6 +638,7 @@ local function SendOwnKeysNow()
     end
     local rec = own and K:GetRecord(own) or nil
     if rec then
+        ownSyncedOnce = true
         ns.Sync:Enqueue(SerializeKey(own, rec), "GUILD")
     end
 end
@@ -727,7 +824,18 @@ local function StartSync()
     ns.Sync:RegisterHandler("KHAVE", HandleHave)
     ns.Sync:RegisterHandler("KREQ", HandleReq)
     if ns and type(ns.RegisterRosterListener) == "function" then
-        ns:RegisterRosterListener(PurgeNonMembers)
+        ns:RegisterRosterListener(function()
+            PurgeNonMembers()
+            if HasResolvedOwnName() then
+                local changed = SaveOwnKeys(false)
+                if changed then
+                    NotifyListeners()
+                    SendOwnKeysNow()
+                elseif not ownSyncedOnce then
+                    SendOwnKeysNow()
+                end
+            end
+        end)
     end
     SaveOwnKeys(true)
     NotifyListeners()
@@ -754,6 +862,8 @@ eventFrame:RegisterEvent("SKILL_LINES_CHANGED")
 pcall(eventFrame.RegisterEvent, eventFrame, "BANKFRAME_OPENED")
 pcall(eventFrame.RegisterEvent, eventFrame, "BANKFRAME_CLOSED")
 pcall(eventFrame.RegisterEvent, eventFrame, "PLAYERBANKSLOTS_CHANGED")
+pcall(eventFrame.RegisterEvent, eventFrame, "SPELLS_CHANGED")
+pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_LEVEL_UP")
 
 local function TryStart(tries)
     if syncStarted then

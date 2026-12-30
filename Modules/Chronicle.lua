@@ -9,6 +9,7 @@ local WHITE = "Interface\\Buttons\\WHITE8x8"
 local HEADER_H = 26
 local DAY_GAP = 10
 local ENTRY_PAD_Y = 7
+local MAX_TOOLTIP_ACTORS = 25
 
 local rootFrame
 local scrollFrame, scrollChild
@@ -61,23 +62,30 @@ local function BuildTooltip(self)
     GameTooltip:AddLine(CH:FormatEntry(entry), 0.93, 0.94, 0.89, true)
 
     local actors = entry.actors or {}
-    if #actors > 0 then
+    local totalActors = math.max(#actors, math.floor(tonumber(entry.actorCount) or 0))
+    if totalActors > 0 then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(string.format("Beteiligte (%d):", #actors), 0.66, 0.70, 0.58)
+        GameTooltip:AddLine(string.format("Beteiligte (%d):", totalActors), 0.66, 0.70, 0.58)
         local names = {}
-        for _, a in ipairs(actors) do
+        local shown = math.min(#actors, MAX_TOOLTIP_ACTORS)
+        for i = 1, shown do
+            local a = actors[i]
             if type(a) == "table" and type(a.name) == "string" and a.name ~= "" then
                 local r, g, b = ns:GetClassColor(a.class, nil, 0.90, 0.92, 0.86)
                 names[#names + 1] = string.format("|cff%02x%02x%02x%s|r", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5), a.name)
             end
         end
         if #names > 0 then
-            GameTooltip:AddLine(table.concat(names, ", "), 0.90, 0.92, 0.86, true)
+            local line = table.concat(names, ", ")
+            if totalActors > shown then
+                line = line .. string.format(" (+%d weitere)", totalActors - shown)
+            end
+            GameTooltip:AddLine(line, 0.90, 0.92, 0.86, true)
         end
     end
 
     local details = entry.details or {}
-    if #details > 0 then
+    if #details > 0 and entry.kind ~= "GUILD_JOIN" then
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("Details:", 0.66, 0.70, 0.58)
         for _, d in ipairs(details) do

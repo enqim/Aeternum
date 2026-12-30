@@ -148,6 +148,36 @@ local recipesOnly = false
 local lastRenderKey = nil
 local currentAvailWidth = 700
 
+local LOCKPICK = {
+    active = false,
+    btn = nil,
+    boxes = {
+        { skill = 70,  label = "Eisenschließkassette / Schwerer Plunder" },
+        { skill = 125, label = "Stahlschließkassette" },
+        { skill = 175, label = "Mithrilschließkassette" },
+        { skill = 225, label = "Thorium- / Eterniumschließkassette" },
+    },
+}
+
+local function RefreshLockpickButton()
+    if LOCKPICK.btn then
+        LOCKPICK.btn:SetLook(LOCKPICK.active and "active" or "plain")
+        if LOCKPICK.btn.icon then
+            LOCKPICK.btn.icon:SetAlpha(LOCKPICK.active and 1 or 0.85)
+        end
+    end
+    local dim = LOCKPICK.active and 0.55 or 1
+    if classDropdown then
+        classDropdown:SetAlpha(dim)
+    end
+    if profDropdown then
+        profDropdown:SetAlpha(dim)
+    end
+    if recipesCheckW then
+        recipesCheckW:SetAlpha(dim)
+    end
+end
+
 local function Msg(text)
     if DEFAULT_CHAT_FRAME then
         DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r " .. tostring(text))
@@ -167,7 +197,7 @@ end
 -- Linksklick: Rezeptbuch mit den Rezepten des Handwerkers. Bei "Alle Berufe" alle Berufe des Chars.
 -- Anflüstern läuft nur über die Sprechblase.
 local function OpenRecipes(player)
-    if not player or not ns.RecipeBook or type(ns.RecipeBook.ShowCrafter) ~= "function" then
+    if not player or player.isLockpicker or LOCKPICK.active or not ns.RecipeBook or type(ns.RecipeBook.ShowCrafter) ~= "function" then
         return
     end
     local category
@@ -518,6 +548,67 @@ local function GetOrCreateRow(index)
 
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:ClearLines()
+        if player.isLockpicker then
+            GameTooltip:AddLine(player.level > 0 and string.format("%s (Stufe %d)", player.name, player.level) or player.name, r, g, b)
+            local lpEntry = player.entry
+            if lpEntry and lpEntry.skillKnown then
+                if lpEntry.skill >= 300 then
+                    GameTooltip:AddLine(string.format("Schlossknacken: %d / 300", lpEntry.skill), 0.50, 0.88, 0.50)
+                else
+                    GameTooltip:AddLine(string.format("Schlossknacken: %d / 300", lpEntry.skill), 1.00, 0.82, 0.30)
+                end
+                local openBoxes = {}
+                for _, bx in ipairs(LOCKPICK.boxes) do
+                    if lpEntry.skill >= bx.skill then
+                        openBoxes[#openBoxes + 1] = string.format("%s (%d)", bx.label, bx.skill)
+                    end
+                end
+                if #openBoxes > 0 then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine("Schließkassetten:", 0.72, 0.77, 0.63)
+                    for _, line in ipairs(openBoxes) do
+                        GameTooltip:AddLine("• " .. line, 0.87, 0.89, 0.83)
+                    end
+                end
+                local info = ns.Keys and type(ns.Keys.GetOwnedKeys) == "function" and ns.Keys:GetOwnedKeys(player.name) or nil
+                if info and info.lockpickDoors and #info.lockpickDoors > 0 then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine("Instanztüren:", 0.72, 0.77, 0.63)
+                    for _, def in ipairs(info.lockpickDoors) do
+                        GameTooltip:AddDoubleLine(def.instance, string.format("ab %d", def.lockpick), 0.87, 0.89, 0.83, 0.55, 0.85, 0.55)
+                    end
+                end
+            else
+                GameTooltip:AddLine("Schlossknacken: noch nicht über Addon gemeldet", 0.75, 0.78, 0.70)
+                if player.level >= 16 then
+                    GameTooltip:AddLine(string.format("Max. möglich bei Stufe %d: %d", player.level, math.min(300, player.level * 5)), 0.62, 0.66, 0.58)
+                end
+            end
+            GameTooltip:AddLine(" ")
+            if player.addonSeen then
+                if player.isSelf then
+                    GameTooltip:AddLine("Aeternum-Addon: ja (du)", 0.66, 0.70, 0.58)
+                elseif type(date) == "function" and player.addonSeen > 0 then
+                    GameTooltip:AddLine("Aeternum-Addon: ja (zuletzt gesehen " .. date("%d.%m.%Y", player.addonSeen) .. ")", 0.66, 0.70, 0.58)
+                else
+                    GameTooltip:AddLine("Aeternum-Addon: ja", 0.66, 0.70, 0.58)
+                end
+            else
+                GameTooltip:AddLine("Aeternum-Addon: nicht gesehen", 0.65, 0.65, 0.65)
+            end
+            if player.twink then
+                GameTooltip:AddLine("Online mit Twink: " .. player.twink, 0.30, 0.82, 0.36)
+            end
+            if player.isOnline then
+                GameTooltip:AddLine("Status: Online", 0.25, 0.90, 0.25)
+            elseif player.twink then
+                GameTooltip:AddLine("Status: Online als " .. player.twink, 0.25, 0.90, 0.25)
+            else
+                GameTooltip:AddLine("Status: Offline", 0.65, 0.65, 0.65)
+            end
+            GameTooltip:Show()
+            return
+        end
         GameTooltip:AddLine(player.name, r, g, b)
         local entry = player.entry
         if player.allProfs then
@@ -733,6 +824,9 @@ local function IsSortKeyVisible(key)
     if key == "name" then
         return true
     end
+    if LOCKPICK.active then
+        return key == "skill" or key == "level"
+    end
     if key == "recipes" then
         return true
     end
@@ -748,7 +842,114 @@ local function SanitizeSortKey()
     end
 end
 
+local function CollectLockpickers()
+    local results = {}
+    local roster = ns:GetRoster()
+    local onlineMembers = ns:GetOnlineGuildMembers()
+    local twinkMap = BuildOnlineTwinkMap()
+    local guildClassesForTwink = ns:GetGuildClasses()
+    local needle = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$"))
+    local maxThreshold = 300
+    local totalRogues = 0
+
+    for _, name in ipairs(roster.names or {}) do
+        if roster.class and roster.class[name] == "ROGUE" then
+            local lp = (ns.Keys and type(ns.Keys.GetLockpicking) == "function" and ns.Keys:GetLockpicking(name)) or 0
+            local lvl = tonumber(roster.level and roster.level[name]) or 0
+            if lp > 0 or lvl >= 16 then
+                totalRogues = totalRogues + 1
+                local isOnline = onlineMembers[name] == true
+                local onlineTwink = twinkMap[name]
+                local effectivelyOnline = isOnline or (onlineTwink ~= nil)
+                local nameLower = ns:LowerUTF8(name)
+                local passMax = (not maxSkillOnly) or (lp >= maxThreshold)
+                local passOnline = (not onlineOnly) or effectivelyOnline
+                local passSearch = (needle == "") or (nameLower:find(needle, 1, true) ~= nil)
+                if passMax and passOnline and passSearch then
+                    local player = {
+                        isLockpicker = true,
+                        name = name,
+                        nameLower = nameLower,
+                        class = "ROGUE",
+                        level = lvl,
+                        isOnline = isOnline,
+                        effectivelyOnline = effectivelyOnline,
+                        twink = onlineTwink,
+                        twinkClass = onlineTwink and guildClassesForTwink[onlineTwink] or nil,
+                        entry = {
+                            profKey = "lockpicking",
+                            profLabel = "Schlossknacken",
+                            skill = lp,
+                            skillKnown = (lp > 0),
+                            maxSkill = math.min(300, lvl * 5),
+                            atMax = (lp >= maxThreshold),
+                        },
+                    }
+                    if ns.Professions and type(ns.Professions.GetAddonLastSeen) == "function" then
+                        player.addonSeen, player.isSelf = ns.Professions:GetAddonLastSeen(name)
+                    end
+                    results[#results + 1] = player
+                end
+            end
+        end
+    end
+
+    if sortKey and IsSortKeyVisible(sortKey) then
+        local function Value(player)
+            if sortKey == "name" then
+                return player.nameLower
+            elseif sortKey == "level" then
+                return player.level > 0 and player.level or nil
+            end
+            return player.entry and player.entry.skillKnown and player.entry.skill or nil
+        end
+        table.sort(results, function(a, b)
+            local va, vb = Value(a), Value(b)
+            if va ~= vb then
+                if va == nil then
+                    return false
+                elseif vb == nil then
+                    return true
+                end
+                if sortAsc then
+                    return va < vb
+                end
+                return va > vb
+            end
+            return a.nameLower < b.nameLower
+        end)
+        return results, totalRogues
+    end
+
+    table.sort(results, function(a, b)
+        local ka = a.entry and a.entry.skillKnown or false
+        local kb = b.entry and b.entry.skillKnown or false
+        if ka ~= kb then
+            return ka
+        end
+        local sa = (a.entry and a.entry.skill) or 0
+        local sb = (b.entry and b.entry.skill) or 0
+        if sa ~= sb then
+            return sa > sb
+        end
+        local tierA = a.isOnline and 2 or (a.twink and 1 or 0)
+        local tierB = b.isOnline and 2 or (b.twink and 1 or 0)
+        if tierA ~= tierB then
+            return tierA > tierB
+        end
+        if (a.level or 0) ~= (b.level or 0) then
+            return (a.level or 0) > (b.level or 0)
+        end
+        return a.nameLower < b.nameLower
+    end)
+
+    return results, totalRogues
+end
+
 local function CollectFilteredEntries()
+    if LOCKPICK.active then
+        return CollectLockpickers()
+    end
     local results = {}
     local twinkMap = BuildOnlineTwinkMap()
     local guildClassesForTwink = ns:GetGuildClasses()
@@ -978,7 +1179,11 @@ local function UpdateHeaders(layout)
 
     skillHeaderText:ClearAllPoints()
     skillHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.skillX, 0)
-    if layout.allMode then
+    if LOCKPICK.active then
+        skillHeaderText:SetWidth(64)
+        skillHeaderText:SetJustifyH("CENTER")
+        ns.UI:ApplySortLabel(skillHeaderText, "Knack-Lvl", sortKey == "skill", sortAsc)
+    elseif layout.allMode then
         skillHeaderText:SetWidth(layout.profsW)
         skillHeaderText:SetJustifyH("LEFT")
         skillHeaderText:SetText("Berufe")
@@ -991,7 +1196,11 @@ local function UpdateHeaders(layout)
 
     bookHeaderText:ClearAllPoints()
     bookHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.bookX, 0)
-    ns.UI:ApplySortLabel(bookHeaderText, "Rezepte", sortKey == "recipes", sortAsc)
+    if LOCKPICK.active then
+        ns.UI:ApplySortLabel(bookHeaderText, "Stufe", sortKey == "level", sortAsc)
+    else
+        ns.UI:ApplySortLabel(bookHeaderText, "Rezepte", sortKey == "recipes", sortAsc)
+    end
     bookHeaderText:Show()
     if bookHeaderBtn then
         bookHeaderBtn:Show()
@@ -1009,6 +1218,7 @@ local function HasActiveCrafterFilters()
         or classFilter ~= nil
         or selectedProfession ~= nil
         or recipeFilter ~= nil
+        or LOCKPICK.active
 end
 
 local function RefreshList(resetScroll)
@@ -1024,11 +1234,13 @@ local function RefreshList(resetScroll)
     if resetFiltersBtn then
         resetFiltersBtn:SetActive(HasActiveCrafterFilters())
     end
-    local layout = ComputeLayout(currentAvailWidth, selectedProfession == nil)
+    local layout = ComputeLayout(currentAvailWidth, (not LOCKPICK.active) and (selectedProfession == nil))
     local renderKey = table.concat({
         ns.rosterVersion or 0,
         ns.syncVersion or 0,
         ns.clubVersion or 0,
+        (ns.Keys and type(ns.Keys.GetRevision) == "function" and ns.Keys:GetRevision() or 0),
+        LOCKPICK.active and "1" or "0",
         tostring(selectedProfession),
         layout.allMode and "1" or "0",
         recipeFilter and recipeFilter.id or "",
@@ -1057,11 +1269,12 @@ local function RefreshList(resetScroll)
         end
     end
 
-    local items = CollectFilteredEntries()
+    local items, lpTotal = CollectFilteredEntries()
     local count = #items
     local maxThreshold = ns.MAX_PROFESSION_SKILL or 300
-    local profTotal = (selectedProfession and stats[selectedProfession] and stats[selectedProfession].total)
-        or CountTotalCrafters(GetCraftersData())
+    local profTotal = LOCKPICK.active and (lpTotal or 0)
+        or ((selectedProfession and stats[selectedProfession] and stats[selectedProfession].total)
+        or CountTotalCrafters(GetCraftersData()))
 
     for i = 1, count do
         local player = items[i]
@@ -1103,7 +1316,34 @@ local function RefreshList(resetScroll)
             row.twinkText:SetText("")
         end
 
-        if layout.allMode then
+        if LOCKPICK.active then
+            row.profsText:Hide()
+            row.skillText:ClearAllPoints()
+            row.skillText:SetPoint("LEFT", row, "LEFT", layout.skillX, 0)
+            row.skillText:SetWidth(64)
+            if entry and entry.skillKnown then
+                row.skillText:SetText(string.format("%d", entry.skill))
+                if entry.skill >= 300 then
+                    row.skillText:SetTextColor(0.50, 0.88, 0.50)
+                else
+                    row.skillText:SetTextColor(0.87, 0.89, 0.83)
+                end
+            else
+                row.skillText:SetText("-")
+                row.skillText:SetTextColor(0.55, 0.59, 0.50)
+            end
+            row.skillText:Show()
+            row.bookText:ClearAllPoints()
+            row.bookText:SetPoint("LEFT", row, "LEFT", layout.bookX, 0)
+            if (player.level or 0) > 0 then
+                row.bookText:SetText(tostring(player.level))
+                row.bookText:SetTextColor(0.87, 0.89, 0.83)
+            else
+                row.bookText:SetText("-")
+                row.bookText:SetTextColor(0.55, 0.59, 0.50)
+            end
+            row.bookText:Show()
+        elseif layout.allMode then
             row.skillText:Hide()
             row.profsText:ClearAllPoints()
             row.profsText:SetPoint("LEFT", row, "LEFT", layout.skillX, 0)
@@ -1111,10 +1351,22 @@ local function RefreshList(resetScroll)
             row.profsText:SetText(player.profsSummary or "-")
             row.profsText:SetTextColor(0.87, 0.89, 0.83)
             row.profsText:Show()
+            local recipeCount = player.recipeCount or 0
+            row.bookText:ClearAllPoints()
+            row.bookText:SetPoint("LEFT", row, "LEFT", layout.bookX, 0)
+            if recipeCount > 0 then
+                row.bookText:SetText(tostring(recipeCount))
+                row.bookText:SetTextColor(0.87, 0.89, 0.83)
+            else
+                row.bookText:SetText("-")
+                row.bookText:SetTextColor(0.55, 0.59, 0.50)
+            end
+            row.bookText:Show()
         else
             row.profsText:Hide()
             row.skillText:ClearAllPoints()
             row.skillText:SetPoint("LEFT", row, "LEFT", layout.skillX, 0)
+            row.skillText:SetWidth(SKILL_W)
             if entry and entry.skillKnown then
                 row.skillText:SetText(string.format("%d", entry.skill))
                 if entry.skill >= maxThreshold then
@@ -1127,19 +1379,18 @@ local function RefreshList(resetScroll)
                 row.skillText:SetTextColor(0.55, 0.59, 0.50)
             end
             row.skillText:Show()
+            local recipeCount = player.recipeCount or 0
+            row.bookText:ClearAllPoints()
+            row.bookText:SetPoint("LEFT", row, "LEFT", layout.bookX, 0)
+            if recipeCount > 0 then
+                row.bookText:SetText(tostring(recipeCount))
+                row.bookText:SetTextColor(0.87, 0.89, 0.83)
+            else
+                row.bookText:SetText("-")
+                row.bookText:SetTextColor(0.55, 0.59, 0.50)
+            end
+            row.bookText:Show()
         end
-
-        local recipeCount = player.recipeCount or 0
-        row.bookText:ClearAllPoints()
-        row.bookText:SetPoint("LEFT", row, "LEFT", layout.bookX, 0)
-        if recipeCount > 0 then
-            row.bookText:SetText(tostring(recipeCount))
-            row.bookText:SetTextColor(0.87, 0.89, 0.83)
-        else
-            row.bookText:SetText("-")
-            row.bookText:SetTextColor(0.55, 0.59, 0.50)
-        end
-        row.bookText:Show()
         row.whisperBtn:ClearAllPoints()
         row.whisperBtn:SetPoint("LEFT", row, "LEFT", layout.actionsX, 0)
         row.mailBtn:ClearAllPoints()
@@ -1156,6 +1407,13 @@ local function RefreshList(resetScroll)
     scrollChild:SetHeight(math.max(1, count * ROW_HEIGHT))
 
     if emptyText then
+        if LOCKPICK.active then
+            emptyText:SetText(maxSkillOnly
+                and "Keine Schlossknacker mit Max-Skill (300) gefunden – ggf. „Nur Max-Skill“ deaktivieren."
+                or "Keine passenden Schlossknacker gefunden.")
+        else
+            emptyText:SetText("Keine passenden Handwerker gefunden.")
+        end
         if count == 0 then
             emptyText:Show()
         else
@@ -1164,7 +1422,9 @@ local function RefreshList(resetScroll)
     end
 
     if statusText then
-        if maxSkillOnly then
+        if LOCKPICK.active then
+            statusText:SetText(string.format("%d von %d Schlossknacker%s", count, profTotal, maxSkillOnly and " · Max-Skill (300)" or ""))
+        elseif maxSkillOnly then
             statusText:SetText(string.format("%d von %d angezeigt · Max-Skill (%d)", count, profTotal, maxThreshold))
         else
             statusText:SetText(string.format("%d von %d angezeigt", count, profTotal))
@@ -1187,6 +1447,8 @@ function ns.CraftersShowRecipe(id, category, name)
     if type(id) ~= "number" or type(category) ~= "string" then
         return
     end
+    LOCKPICK.active = false
+    RefreshLockpickButton()
     recipeFilter = { id = id, name = tostring(name or id) }
     selectedProfession = category
     ns:SetFilterString("crafters", "profession", category)
@@ -1639,7 +1901,11 @@ local function Build(parent)
 
     classDropdown = ns.UI:CreateClassDropdown(parent, 124, classFilter, function(token)
         classFilter = token
+        LOCKPICK.active = false
+        RefreshLockpickButton()
         ns:SetFilterString("crafters", "class", token)
+        SanitizeSortKey()
+        lastRenderKey = nil
         RefreshList(true)
     end)
     classDropdown:SetPoint("LEFT", recipesLabel, "RIGHT", 8, 0)
@@ -1647,6 +1913,8 @@ local function Build(parent)
     profDropdown = CreateProfessionDropdown(parent, 160, selectedProfession, function(key)
         selectedProfession = key
         recipeFilter = nil
+        LOCKPICK.active = false
+        RefreshLockpickButton()
         ns:SetFilterString("crafters", "profession", key or "all")
         SanitizeSortKey()
         lastRenderKey = nil
@@ -1654,7 +1922,44 @@ local function Build(parent)
     end)
     profDropdown:SetPoint("LEFT", classDropdown, "RIGHT", 6, 0)
 
+    LOCKPICK.btn = ns.UI.CreateButton(parent, "", 126, 24)
+    LOCKPICK.btn:SetPoint("LEFT", profDropdown, "RIGHT", 8, 0)
+    LOCKPICK.btn.icon = LOCKPICK.btn:CreateTexture(nil, "ARTWORK")
+    LOCKPICK.btn.icon:SetSize(15, 15)
+    LOCKPICK.btn.icon:SetPoint("LEFT", LOCKPICK.btn, "LEFT", 7, 0)
+    LOCKPICK.btn.icon:SetTexture((ns.Keys and ns.Keys.ICON_LOCKPICK) or "Interface\\Icons\\Spell_Nature_MoonKey")
+    LOCKPICK.btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    LOCKPICK.btn.label:SetFontObject("AeternumGameFontNormalSmall")
+    LOCKPICK.btn.label:ClearAllPoints()
+    LOCKPICK.btn.label:SetPoint("LEFT", LOCKPICK.btn.icon, "RIGHT", 5, 0)
+    LOCKPICK.btn.label:SetText("Schlossknacker")
+    LOCKPICK.btn:SetScript("OnClick", function()
+        LOCKPICK.active = not LOCKPICK.active
+        recipeFilter = nil
+        SanitizeSortKey()
+        RefreshLockpickButton()
+        lastRenderKey = nil
+        RefreshList(true)
+    end)
+    LOCKPICK.btn:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("Schlossknacker (Schurken)", 1.00, 0.82, 0.30)
+            GameTooltip:AddLine("Zeigt alle Schurken der Gilde mit Schlossknacken, sortiert nach Knack-Level.", 0.87, 0.89, 0.83, true)
+            GameTooltip:Show()
+        end
+    end)
+    LOCKPICK.btn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    RefreshLockpickButton()
+
     local function ResetAllFilters()
+        LOCKPICK.active = false
+        RefreshLockpickButton()
         searchQuery = ""
         searchBox:SetText("")
         searchBox:ClearFocus()
@@ -1815,13 +2120,13 @@ local function Build(parent)
         SetSort("name")
     end)
     ns.UI:AttachSortButton(headerFrame, skillHeaderText, function()
-        if not selectedProfession then
+        if not selectedProfession and not LOCKPICK.active then
             return
         end
         SetSort("skill")
     end)
     bookHeaderBtn = ns.UI:AttachSortButton(headerFrame, bookHeaderText, function()
-        SetSort("recipes")
+        SetSort(LOCKPICK.active and "level" or "recipes")
     end)
     local headerLine = listPanel:CreateTexture(nil, "ARTWORK")
     headerLine:SetTexture("Interface\\Buttons\\WHITE8x8")
@@ -1887,7 +2192,17 @@ local function Build(parent)
         end)
     end
 
+    if ns.Keys and type(ns.Keys.RegisterOnChange) == "function" then
+        ns.Keys:RegisterOnChange(function()
+            if LOCKPICK.active and rootFrame and rootFrame:IsVisible() then
+                RefreshList(false)
+            end
+        end)
+    end
+
     ns:RegisterUIReset(function()
+        LOCKPICK.active = false
+        RefreshLockpickButton()
         searchQuery = ""
         searchBox:SetText("")
         searchBox:ClearFocus()
