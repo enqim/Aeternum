@@ -463,6 +463,11 @@ local function RegisterSlashCommands()
             AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
             AeternumDB.point = nil
             AeternumDB.size = nil
+            if type(AeternumDB.raidLead) == "table" then
+                AeternumDB.raidLead.buttonPos = nil
+                AeternumDB.raidLead.panelPos = nil
+                AeternumDB.raidLead.cdPos = nil
+            end
 
             if ns.UI then
                 if type(ns.UI.ResetPosition) == "function" then
@@ -471,6 +476,9 @@ local function RegisterSlashCommands()
                 if type(ns.UI.UpdateMinimapButtonPosition) == "function" then
                     ns.UI:UpdateMinimapButtonPosition()
                 end
+            end
+            if ns.RaidLeadUI and type(ns.RaidLeadUI.ResetPositions) == "function" then
+                ns.RaidLeadUI:ResetPositions()
             end
 
             if DEFAULT_CHAT_FRAME then
@@ -516,9 +524,17 @@ local function RegisterSlashCommands()
             elseif ns.UI and type(ns.UI.OpenTab) == "function" then
                 ns.UI:OpenTab("chronicle")
             end
+        elseif cmd == "rl" then
+            if ns.RaidLead and type(ns.RaidLead.ToggleHidden) == "function" then
+                ns.RaidLead:ToggleHidden()
+            end
+        elseif cmd == "rltest" then
+            if ns.RaidLead and type(ns.RaidLead.ToggleSandbox) == "function" then
+                ns.RaidLead:ToggleSandbox()
+            end
         else
             if DEFAULT_CHAT_FRAME then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster) | /aet reset | /aet syncdiscord | /aet chronik [Text]")
+                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster) | /aet reset | /aet syncdiscord | /aet chronik [Text] | /aet rl | /aet rltest")
             end
         end
     end
@@ -564,6 +580,9 @@ function ns:Init()
     if self.Chronicle and type(self.Chronicle.Init) == "function" then
         self.Chronicle:Init()
     end
+    if self.RaidLead and type(self.RaidLead.Init) == "function" then
+        self.RaidLead:Init()
+    end
     if self.ZoneMembers and type(self.ZoneMembers.Init) == "function" then
         self.ZoneMembers:Init()
     end
@@ -583,6 +602,9 @@ function ns:Init()
     end
     if self.UI and type(self.UI.InitMinimapButton) == "function" then
         self.UI:InitMinimapButton()
+    end
+    if self.RaidLeadUI and type(self.RaidLeadUI.Init) == "function" then
+        self.RaidLeadUI:Init()
     end
 
     RegisterSlashCommands()

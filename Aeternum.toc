@@ -30,6 +30,7 @@ lua\BiS_Gear.lua
 lua\BiS_Score.lua
 lua\Keys.lua
 lua\Chronicle.lua
+lua\RaidLead.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
@@ -51,3 +52,4 @@ Modules\Scoreboard_Info.lua
 Modules\Achievements.lua
 Modules\Chronicle.lua
 Modules\Settings.lua
+Modules\RaidLead_UI.lua

@@ -305,6 +305,11 @@ local function SendRawChecked(message, channel, target)
             recentWhisperTargets[short] = exp
         end
     end
+    if channel == "RAID" then
+        if not (type(IsInRaid) == "function" and IsInRaid()) then
+            return false
+        end
+    end
     RawSendAddonMessage(PREFIX, message, channel, target)
     return true
 end
@@ -566,6 +571,20 @@ end
 
 function ns.Sync:After(delay, fn)
     ScheduleAfter(delay, fn)
+end
+
+function ns.Sync:SendRaid(message)
+    if type(message) ~= "string" or message == "" then
+        return false
+    end
+    if not (type(IsInRaid) == "function" and IsInRaid()) then
+        return false
+    end
+    if #message > MAX_MESSAGE_BYTES then
+        message = TrimUTF8Bytes(message, MAX_MESSAGE_BYTES)
+    end
+    EnqueueMessage(message, "RAID")
+    return true
 end
 
 local function CleanVersion(v)
