@@ -508,66 +508,200 @@ local function Build(root)
     remHint:SetTextColor(0.75, 0.78, 0.70)
     remHint:SetText("Meldungen über verschobene oder abgesagte Termine bleiben immer aktiv.")
 
-    -- Reiter "Profil": Deine Rolle | Discord, darunter Twinks
-    local role = CreatePanel(-8, 176, "Deine Rolle", charPage, "left")
+    -- Reiter "Profil": Rolle & Skillung | Discord, darunter Twinks
+    local role = CreatePanel(-8, 176, "Rolle", charPage, "left")
     local roleHint = role:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
-    roleHint:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -34)
+    roleHint:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -32)
     roleHint:SetPoint("RIGHT", role, "RIGHT", -14, 0)
     roleHint:SetJustifyH("LEFT")
     roleHint:SetWordWrap(true)
     roleHint:SetTextColor(0.75, 0.78, 0.70)
-    roleHint:SetText("Standard im ganzen Addon. Bei einem Termin kannst du trotzdem eine andere Rolle wählen.")
+    roleHint:SetText("Standardrolle im ganzen Addon (bei Terminen änderbar).")
     local ROLE_NAMES = { T = "Tank", H = "Heiler", D = "Schaden" }
+    local SPEC_ROLES = {
+        protection = { T = true },
+        arms = { D = true },
+        fury = { D = true },
+        holy = { H = true },
+        retribution = { D = true },
+        discipline = { H = true },
+        shadow = { D = true },
+        balance = { D = true },
+        feral = { T = true, D = true },
+        restoration = { H = true },
+        elemental = { D = true },
+        enhancement = { D = true },
+        beastmastery = { D = true },
+        marksmanship = { D = true },
+        survival = { D = true },
+        assassination = { D = true },
+        combat = { D = true },
+        subtlety = { D = true },
+        arcane = { D = true },
+        fire = { D = true },
+        frost = { D = true },
+        affliction = { D = true },
+        demonology = { D = true },
+        destruction = { D = true },
+    }
     local roleButtons = {}
     local rx = 14
     for _, key in ipairs({ "T", "H", "D" }) do
-        local b = ns.UI.CreateButton(role, "", 88, 30)
+        local b = ns.UI.CreateButton(role, "", 92, 26)
         ns.UI.RoleIconButton(b, key, 18)
         b.label:SetFontObject("AeternumGameFontNormalSmall")
         b.label:SetText(ROLE_NAMES[key])
-        b:SetPoint("TOPLEFT", role, "TOPLEFT", rx, -78)
+        b:SetPoint("TOPLEFT", role, "TOPLEFT", rx, -50)
         b:SetScript("OnClick", function()
             ns:SetOwnRole(key)
+            if ns.BiSScore and type(ns.BiSScore.RefreshOwn) == "function" then
+                ns.BiSScore:RefreshOwn()
+            end
             SyncChar()
         end)
         roleButtons[key] = b
-        rx = rx + 92
+        rx = rx + 96
     end
-    local roleSource = role:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
-    roleSource:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -114)
-    roleSource:SetPoint("RIGHT", role, "RIGHT", -14, 0)
-    roleSource:SetJustifyH("LEFT")
-    roleSource:SetWordWrap(true)
-    roleSource:SetTextColor(0.87, 0.89, 0.83)
-    local useNote = ns.UI.CreateButton(role, "Gildennotiz verwenden", 160, 22)
+    local useNote = ns.UI.CreateButton(role, "Gildennotiz", 96, 20)
     useNote:SetLook("plain")
-    useNote:SetPoint("BOTTOMLEFT", role, "BOTTOMLEFT", 14, 10)
+    useNote.label:SetFontObject("AeternumGameFontNormalSmall")
+    useNote:SetPoint("TOPRIGHT", role, "TOPRIGHT", -12, -7)
+    useNote:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("Gildennotiz verwenden", 1, 0.82, 0)
+            GameTooltip:AddLine("Verwirft die manuelle Auswahl und nutzt wieder die Gildennotiz.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end
+    end)
+    useNote:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
     useNote:SetScript("OnClick", function()
+        if ns:GetNoteRole(ns:GetOwnName()) == nil then
+            return
+        end
         ns:SetOwnRole(nil)
+        if ns.BiSScore and type(ns.BiSScore.RefreshOwn) == "function" then
+            ns.BiSScore:RefreshOwn()
+        end
         SyncChar()
     end)
+
+    local roleSep = role:CreateTexture(nil, "ARTWORK")
+    roleSep:SetTexture("Interface\\Buttons\\WHITE8x8")
+    roleSep:SetVertexColor(0.29, 0.33, 0.31, 0.65)
+    roleSep:SetHeight(ns:PixelSize(roleSep))
+    roleSep:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -86)
+    roleSep:SetPoint("TOPRIGHT", role, "TOPRIGHT", -14, -86)
+
+    local specTitle = role:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    specTitle:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -94)
+    specTitle:SetTextColor(0.72, 0.77, 0.63)
+    specTitle:SetText("Skillung")
+
+    local specAuto = ns.UI.CreateButton(role, "Talente", 96, 20)
+    specAuto:SetLook("plain")
+    specAuto.label:SetFontObject("AeternumGameFontNormalSmall")
+    specAuto:SetPoint("TOPRIGHT", role, "TOPRIGHT", -12, -92)
+    specAuto:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("Talente verwenden", 1, 0.82, 0)
+            GameTooltip:AddLine("Verwirft die manuelle Auswahl und nutzt wieder die Talentpunkte.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end
+    end)
+    specAuto:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    specAuto:SetScript("OnClick", function()
+        if ns.BiSScore and type(ns.BiSScore.SetOwnSpec) == "function" then
+            ns.BiSScore:SetOwnSpec(nil)
+        end
+        SyncChar()
+    end)
+
+    local specButtons = {}
+    local sx = 14
+    for i = 1, 3 do
+        local b = ns.UI.CreateButton(role, "", 92, 26)
+        b.label:SetFontObject("AeternumGameFontNormalSmall")
+        b.label:SetWordWrap(false)
+        b.label:SetWidth(86)
+        b:SetPoint("TOPLEFT", role, "TOPLEFT", sx, -114)
+        b:SetScript("OnClick", function(self)
+            if self.specKey and ns.BiSScore and type(ns.BiSScore.SetOwnSpec) == "function" then
+                ns.BiSScore:SetOwnSpec(self.specKey)
+            end
+            SyncChar()
+        end)
+        b:SetScript("OnEnter", function(self)
+            if not GameTooltip or not self.specLabel then
+                return
+            end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine(self.specLabel, 1, 0.82, 0)
+            if self.specHint then
+                GameTooltip:AddLine(self.specHint, 0.9, 0.9, 0.9, true)
+            end
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function()
+            if GameTooltip then
+                GameTooltip:Hide()
+            end
+        end)
+        specButtons[i] = b
+        sx = sx + 96
+    end
+
+    local specWarn = role:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+    specWarn:SetPoint("TOPLEFT", role, "TOPLEFT", 14, -144)
+    specWarn:SetPoint("RIGHT", role, "RIGHT", -14, 0)
+    specWarn:SetJustifyH("LEFT")
+    specWarn:SetWordWrap(true)
+    specWarn:SetTextColor(1, 0.65, 0.20)
+    specWarn:SetText("Achtung: Rolle / Skillung passen nicht optimal zueinander")
+    specWarn:Hide()
 
     -- Discord: wird an die Gilde gesendet (außer es kommt aus dem zentralen Mapping)
     local disc = CreatePanel(-8, 176, "Discord", charPage, "right")
     local discHint = disc:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
-    discHint:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -34)
+    discHint:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -32)
     discHint:SetPoint("RIGHT", disc, "RIGHT", -14, 0)
     discHint:SetJustifyH("LEFT")
     discHint:SetWordWrap(true)
     discHint:SetTextColor(0.75, 0.78, 0.70)
     local discBox = CreateFrame("EditBox", "AeternumSettingsDiscordBox", disc, "InputBoxTemplate")
-    discBox:SetSize(200, 22)
+    discBox:SetSize(172, 22)
     discBox:SetAutoFocus(false)
     discBox:SetMaxLetters(32)
-    discBox:SetPoint("TOPLEFT", disc, "TOPLEFT", 20, -80)
-    local discValue = disc:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    discValue:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -84)
-    discValue:SetTextColor(0.87, 0.89, 0.83)
-    local discSave = ns.UI.CreateButton(disc, "Discord speichern", 160, 26)
-    discSave:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -114)
+    discBox:SetPoint("TOPLEFT", disc, "TOPLEFT", 20, -48)
+    local discValue = disc:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+    discValue:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -52)
+    discValue:SetPoint("RIGHT", disc, "RIGHT", -14, 0)
+    discValue:SetJustifyH("LEFT")
+    discValue:SetWordWrap(false)
+    ns.UI:SetActiveColor(discValue)
+    local discSave = ns.UI.CreateButton(disc, "Speichern", 96, 24)
+    discSave:SetPoint("LEFT", discBox, "RIGHT", 8, 0)
     local discFeedback = disc:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
-    discFeedback:SetPoint("TOPLEFT", discSave, "BOTTOMLEFT", 0, -4)
+    discFeedback:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -72)
     discFeedback:SetTextColor(0.40, 0.90, 0.40)
+    local discSep = disc:CreateTexture(nil, "ARTWORK")
+    discSep:SetTexture("Interface\\Buttons\\WHITE8x8")
+    discSep:SetVertexColor(0.29, 0.33, 0.31, 0.65)
+    discSep:SetHeight(ns:PixelSize(discSep))
+    discSep:SetPoint("TOPLEFT", disc, "TOPLEFT", 14, -86)
+    discSep:SetPoint("TOPRIGHT", disc, "TOPRIGHT", -14, -86)
     local function SaveDiscord()
         discBox:ClearFocus()
         if ns:SaveOwnDiscord(discBox:GetText() or "") then
@@ -597,7 +731,7 @@ local function Build(root)
             discBox:SetText(text or "")
             discBox:Show()
             discSave:Show()
-            discHint:SetText("Wird an die Gilde gesendet und in der Mitgliederliste angezeigt.")
+            discHint:SetText("Wird in der Mitgliederliste angezeigt.")
         end
     end
 
@@ -797,23 +931,57 @@ local function Build(root)
         for key, b in pairs(roleButtons) do
             b:SetLook(current == key and "active" or "plain")
         end
-        local own = ns:GetOwnName()
-        local noteRole = ns:GetNoteRole(own)
-        local saved = ns:GetOwnRoleSetting()
-        if saved then
-            roleSource:SetText("Im Addon gewählt: " .. ROLE_NAMES[saved] .. (noteRole and (" (Gildennotiz: " .. ROLE_NAMES[noteRole] .. ")") or ""))
-        elseif noteRole then
-            roleSource:SetText("Aus der Gildennotiz übernommen: " .. ROLE_NAMES[noteRole])
-        else
-            roleSource:SetText("In der Gildennotiz steht keine eindeutige Rolle. Bitte hier eine wählen.")
+        local hasNoteRole = ns:GetNoteRole(ns:GetOwnName()) ~= nil
+        useNote:SetShown(ns:GetOwnRoleSetting() ~= nil and hasNoteRole)
+        local S = ns.BiSScore
+        local _, classToken = UnitClass("player")
+        local specs = (S and type(S.GetClassSpecs) == "function") and S:GetClassSpecs(classToken) or {}
+        local savedSpec = (S and type(S.GetOwnSpecSetting) == "function") and S:GetOwnSpecSetting() or nil
+        local detectedSpec = (S and type(S.DetectPlayerSpec) == "function") and S:DetectPlayerSpec() or nil
+        local effectiveSpec = (S and type(S.GetPreferredPlayerSpec) == "function") and S:GetPreferredPlayerSpec() or nil
+        local tabPts = (S and type(S.GetTalentTabPoints) == "function") and S:GetTalentTabPoints() or nil
+        for i = 1, 3 do
+            local b = specButtons[i]
+            local specKey = specs[i]
+            if specKey then
+                local label = (S and type(S.GetSpecLabel) == "function" and S:GetSpecLabel(specKey)) or specKey
+                local pts = tonumber(tabPts and tabPts[i]) or 0
+                b.specKey = specKey
+                b.specLabel = label
+                if specKey == savedSpec then
+                    b.specHint = string.format("Manuell festgelegt (%d Talentpunkte)", pts)
+                elseif specKey == detectedSpec then
+                    b.specHint = string.format("%d Talentpunkte – automatisch erkannt", pts)
+                else
+                    b.specHint = string.format("%d Talentpunkte – zum Festlegen anklicken", pts)
+                end
+                b.label:SetText(label)
+                b:SetLook(specKey == effectiveSpec and "active" or "plain")
+                b:Show()
+            else
+                b.specKey = nil
+                b.specLabel = nil
+                b.specHint = nil
+                b:Hide()
+            end
         end
-        useNote:SetShown(saved ~= nil)
+        specAuto:SetShown(savedSpec ~= nil)
+        local mismatch = (current ~= nil) and (effectiveSpec ~= nil) and SPEC_ROLES[effectiveSpec] ~= nil and (not SPEC_ROLES[effectiveSpec][current])
+        specWarn:SetShown(mismatch)
         -- Menü-Symbol: Porträt des eigenen Charakters
         local b = menu and menu.buttons and menu.buttons.char
         if b and b.icon and type(SetPortraitTexture) == "function" then
             pcall(SetPortraitTexture, b.icon, "player")
             b.icon:SetTexCoord(0, 1, 0, 1)
         end
+    end
+
+    if ns.BiSScore and type(ns.BiSScore.RegisterOnChange) == "function" then
+        ns.BiSScore:RegisterOnChange(function()
+            if charPage:IsVisible() then
+                SyncChar()
+            end
+        end)
     end
 
     ShowTab("general")

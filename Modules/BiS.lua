@@ -82,6 +82,7 @@ local classHost, specHost
 local selectedClass, selectedSpec, selectedSlot
 local scoreUI = {}
 local currentScore = nil
+local reportUI = {}
 
 -- ---------------------------------------------------------------------------
 -- Daten
@@ -1112,6 +1113,12 @@ local function RefreshDetail()
     local showCard = UpdateScoreCard()
     local listStartY = ApplyDetailLayout(showCard)
 
+    if reportUI.btn then
+        local hasFb = ns.Feedback and type(ns.Feedback.Send) == "function"
+        local canReport = hasFb and selectedClass ~= nil and selectedSpec ~= nil and (activeTab == "consumables" or def ~= nil)
+        reportUI.btn:SetShown(canReport and true or false)
+    end
+
     if activeTab == "consumables" then
         for _, row in ipairs(rowPool) do
             row:Hide()
@@ -1304,6 +1311,12 @@ local TALENT_TABS = {
 -- Ausgegebene Talentpunkte eines Talentbaums (aktive Talentgruppe): Summe der Ränge aller Talente.
 -- Gleiche Abfrage wie in AchievementsClassic, sie funktioniert in WoW Forever.
 local function TabPoints(tab)
+    if ns.BiSScore and type(ns.BiSScore.GetTalentTabPoints) == "function" then
+        local pts = ns.BiSScore:GetTalentTabPoints()
+        if type(pts) == "table" and pts[tab] ~= nil then
+            return pts[tab]
+        end
+    end
     if type(GetNumTalents) ~= "function" or type(GetTalentInfo) ~= "function" then
         return 0
     end
@@ -2050,6 +2063,449 @@ local function Build(parent)
     emptyText = detailPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontDisable")
     emptyText:SetPoint("TOP", detailPanel, "TOP", 0, -140)
     emptyText:Hide()
+
+    -- Kompakter Melde-Button (sendet strukturiert über Support -> Gildenleitung / WoW-Bridge)
+    local REPORT_TYPES = {
+        { key = "better",  label = "Besseres Item" },
+        { key = "error",   label = "Fehler / Quelle" },
+        { key = "forever", label = "Nicht auf Forever" },
+    }
+    local function CleanInline(text)
+        return (tostring(text or ""):gsub("[|~%c]", " "):match("^%s*(.-)%s*$") or "")
+    end
+    local function ResolveItemName(id)
+        if not id then
+            return nil
+        end
+        if C_Item and type(C_Item.GetItemNameByID) == "function" then
+            local ok, n = pcall(C_Item.GetItemNameByID, id)
+            if ok and type(n) == "string" and n ~= "" then
+                return n
+            end
+        end
+        if type(GetItemInfo) == "function" then
+            local ok, n = pcall(GetItemInfo, id)
+            if ok and type(n) == "string" and n ~= "" then
+                return n
+            end
+        end
+        return nil
+    end
+    local function ResolveSpellName(id)
+        if not id then
+            return nil
+        end
+        if C_Spell and type(C_Spell.GetSpellName) == "function" then
+            local ok, n = pcall(C_Spell.GetSpellName, id)
+            if ok and type(n) == "string" and n ~= "" then
+                return n
+            end
+        end
+        if type(GetSpellInfo) == "function" then
+            local ok, n = pcall(GetSpellInfo, id)
+            if ok and type(n) == "string" and n ~= "" then
+                return n
+            end
+        end
+        return nil
+    end
+    local function FormatProposalInput(raw, area)
+        local s = tostring(raw or ""):match("^%s*(.-)%s*$") or ""
+        if s == "" then
+            return ""
+        end
+        local itemId, itemName = s:match("|Hitem:(%d+):[^|]*|h%[(.-)%]|h")
+        if itemId then
+            return CleanInline(string.format("#%s %s", itemId, itemName))
+        end
+        local spellId, spellName = s:match("|Hspell:(%d+)[^|]*|h%[(.-)%]|h")
+        if spellId then
+            return CleanInline(string.format("#%s %s", spellId, spellName))
+        end
+        local numStr = s:match("^#?(%d+)$")
+        if numStr then
+            local id = tonumber(numStr)
+            local name = (area == "enchants") and ResolveSpellName(id) or ResolveItemName(id)
+            if not name and area == "enchants" then
+                name = ResolveItemName(id)
+            end
+            if name and name ~= "" then
+                return CleanInline(string.format("#%d (%s)", id, name))
+            end
+            return "#" .. numStr
+        end
+        return CleanInline(s)
+    end
+    local function GetEquippedInfo(slotToken)
+        if not slotToken or type(GetInventorySlotInfo) ~= "function" or type(GetInventoryItemID) ~= "function" then
+            return nil, nil
+        end
+        local okS, slotId = pcall(GetInventorySlotInfo, slotToken)
+        if not okS or not slotId then
+            return nil, nil
+        end
+        local okI, itemId = pcall(GetInventoryItemID, "player", slotId)
+        if not okI or not itemId then
+            return nil, nil
+        end
+        return itemId, ResolveItemName(itemId)
+    end
+    local function BuildReportContext()
+        local def = selectedSlot
+        local classTok = selectedClass or ""
+        local specKey = selectedSpec or ""
+        local ctx = {
+            area = activeTab,
+            classToken = classTok,
+            classLabel = ClassLabel(classTok),
+            specKey = specKey,
+            specLabel = SPEC_LABEL[specKey] or specKey,
+            phase = (activeTab == "gear") and selectedPhase or nil,
+            phaseLabel = (selectedPhase == "p1") and "Phase 1 (T1)" or "Pre-Raid",
+            slotKey = nil,
+            slotLabel = "Verbrauchsgüter",
+            slotToken = nil,
+            currentText = "-",
+        }
+        if activeTab == "gear" and def then
+            ctx.slotKey = def.gearKey or def.token
+            ctx.slotLabel = def.label
+            ctx.slotToken = def.token
+            local gChoices = GetGearChoices(def)
+            if type(gChoices) == "table" and #gChoices > 0 then
+                local ids = {}
+                for i = 1, math.min(6, #gChoices) do
+                    ids[#ids + 1] = "#" .. tostring(gChoices[i].id)
+                end
+                ctx.currentText = table.concat(ids, ", ")
+            end
+        elseif activeTab == "enchants" and def then
+            ctx.slotKey = def.key or def.token
+            ctx.slotLabel = def.label
+            ctx.slotToken = def.token
+            local eChoices = GetChoices(def.key)
+            if type(eChoices) == "table" and #eChoices > 0 then
+                local ids = {}
+                for i = 1, math.min(6, #eChoices) do
+                    ids[#ids + 1] = "#" .. tostring(eChoices[i])
+                end
+                ctx.currentText = table.concat(ids, ", ")
+            end
+        elseif activeTab == "consumables" then
+            local data = GetConsumables()
+            if type(data) == "table" then
+                local parts = {}
+                for _, group in ipairs(CONS_GROUPS) do
+                    local list = data[group.key]
+                    if type(list) == "table" and #list > 0 then
+                        local ids = {}
+                        for i = 1, math.min(4, #list) do
+                            ids[#ids + 1] = "#" .. tostring(list[i])
+                        end
+                        parts[#parts + 1] = group.label .. ": " .. table.concat(ids, ",")
+                    end
+                end
+                if #parts > 0 then
+                    ctx.currentText = table.concat(parts, "; ")
+                end
+            end
+        end
+        return ctx
+    end
+    local function EnsureReportDialog()
+        if reportUI.dlg then
+            return reportUI.dlg
+        end
+        local f = CreateFrame("Frame", "AeternumBiSReportDialog", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        f:SetSize(446, 366)
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 50)
+        f:SetFrameStrata("DIALOG")
+        f:SetFrameLevel(35)
+        f:SetClampedToScreen(true)
+        f:EnableMouse(true)
+        f:SetMovable(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+        f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        if type(f.SetBackdrop) == "function" then
+            f:SetBackdrop({
+                bgFile = WHITE,
+                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                tile = true, tileSize = 16, edgeSize = 16,
+                insets = { left = 4, right = 4, top = 4, bottom = 4 },
+            })
+            f:SetBackdropColor(0.08, 0.10, 0.09, 0.98)
+            f:SetBackdropBorderColor(0.49, 0.54, 0.47, 1)
+        end
+
+        local head = CreateFrame("Frame", nil, f)
+        head:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -8)
+        head:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
+        head:SetHeight(32)
+        local hbg = head:CreateTexture(nil, "BACKGROUND")
+        hbg:SetTexture(WHITE); hbg:SetVertexColor(0.11, 0.13, 0.13, 1); hbg:SetAllPoints(head)
+        local hline = head:CreateTexture(nil, "BORDER")
+        hline:SetTexture(WHITE); hline:SetVertexColor(0.72, 0.77, 0.63, 0.55); hline:SetHeight(ns:PixelSize(hline))
+        hline:SetPoint("BOTTOMLEFT"); hline:SetPoint("BOTTOMRIGHT")
+        local hlogo = head:CreateTexture(nil, "ARTWORK")
+        hlogo:SetSize(24, 24); hlogo:SetPoint("LEFT", head, "LEFT", 8, 0)
+        hlogo:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Logo.tga")
+        local hname = head:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+        hname:SetPoint("LEFT", hlogo, "RIGHT", 8, 0); hname:SetText("Aeternum")
+        ns:SetScaledFont(hname, 16, "OUTLINE"); hname:SetTextColor(0.93, 0.94, 0.89)
+        local hguild = head:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+        hguild:SetPoint("BOTTOMLEFT", hname, "BOTTOMRIGHT", 5, 1)
+        hguild:SetText("– " .. (ns.GUILD_NAME or "")); hguild:SetTextColor(0.66, 0.70, 0.58)
+        head:EnableMouse(true); head:RegisterForDrag("LeftButton")
+        head:SetScript("OnDragStart", function() f:StartMoving() end)
+        head:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
+
+        local titleFs = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
+        titleFs:SetPoint("TOP", f, "TOP", 0, -48)
+        titleFs:SetText("BiS-Fehler / Item melden")
+        ns.UI:SetActiveColor(titleFs)
+
+        reportUI.ctxText = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+        reportUI.ctxText:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -74)
+        reportUI.ctxText:SetPoint("TOPRIGHT", f, "TOPRIGHT", -20, -74)
+        reportUI.ctxText:SetJustifyH("LEFT")
+        reportUI.ctxText:SetWordWrap(false)
+        reportUI.ctxText:SetTextColor(0.90, 0.92, 0.86)
+
+        reportUI.curText = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        reportUI.curText:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -92)
+        reportUI.curText:SetPoint("TOPRIGHT", f, "TOPRIGHT", -20, -92)
+        reportUI.curText:SetJustifyH("LEFT")
+        reportUI.curText:SetWordWrap(false)
+        reportUI.curText:SetTextColor(0.66, 0.70, 0.58)
+
+        local typeLbl = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        typeLbl:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -116)
+        typeLbl:SetText("Meldeart")
+        typeLbl:SetTextColor(0.72, 0.77, 0.63)
+
+        reportUI.typeBtns = {}
+        reportUI.selectedType = "better"
+        local tx = 20
+        for _, rt in ipairs(REPORT_TYPES) do
+            local tb = ns.UI.CreateButton(f, rt.label, 132, 24)
+            tb.label:SetFontObject("AeternumGameFontNormalSmall")
+            tb:SetPoint("TOPLEFT", f, "TOPLEFT", tx, -132)
+            tb.typeKey = rt.key
+            tb.typeLabel = rt.label
+            tb:SetScript("OnClick", function(self)
+                reportUI.selectedType = self.typeKey
+                for _, other in ipairs(reportUI.typeBtns) do
+                    other:SetLook(other.typeKey == reportUI.selectedType and "active" or "plain")
+                end
+            end)
+            reportUI.typeBtns[#reportUI.typeBtns + 1] = tb
+            tx = tx + 137
+        end
+
+        local propLbl = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        propLbl:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -166)
+        propLbl:SetText("Vorschlag (Name, ID oder Shift-Klick auf Item)")
+        propLbl:SetTextColor(0.72, 0.77, 0.63)
+
+        reportUI.itemBox = CreateFrame("EditBox", "AeternumBiSReportItemBox", f, "InputBoxTemplate")
+        reportUI.itemBox:SetAutoFocus(false)
+        reportUI.itemBox:SetSize(306, 22)
+        reportUI.itemBox:SetMaxLetters(120)
+        reportUI.itemBox:SetPoint("TOPLEFT", f, "TOPLEFT", 26, -184)
+        reportUI.itemBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+
+        reportUI.eqBtn = ns.UI.CreateButton(f, "Angelegt", 88, 22)
+        reportUI.eqBtn:SetLook("plain")
+        reportUI.eqBtn.label:SetFontObject("AeternumGameFontNormalSmall")
+        reportUI.eqBtn:SetPoint("LEFT", reportUI.itemBox, "RIGHT", 8, 0)
+        reportUI.eqBtn:SetScript("OnClick", function()
+            local ctx = reportUI.ctx
+            if not ctx or ctx.area ~= "gear" then
+                return
+            end
+            local eqId, eqName = GetEquippedInfo(ctx.slotToken)
+            if eqId then
+                reportUI.itemBox:SetText(eqName and string.format("#%d %s", eqId, eqName) or ("#" .. tostring(eqId)))
+                reportUI.err:SetText("")
+            end
+        end)
+
+        local noteLbl = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        noteLbl:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -216)
+        noteLbl:SetText("Kommentar / Quelle (z. B. Boss, Quest, Begründung)")
+        noteLbl:SetTextColor(0.72, 0.77, 0.63)
+
+        local noteWrap = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        noteWrap:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -234)
+        noteWrap:SetSize(406, 68)
+        if type(noteWrap.SetBackdrop) == "function" then
+            noteWrap:SetBackdrop({
+                bgFile = WHITE,
+                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                tile = true, tileSize = 16, edgeSize = 12,
+                insets = { left = 3, right = 3, top = 3, bottom = 3 },
+            })
+            noteWrap:SetBackdropColor(0.05, 0.06, 0.06, 1)
+            noteWrap:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+        end
+        local noteSf = CreateFrame("ScrollFrame", "AeternumBiSReportNoteScroll", noteWrap, "UIPanelScrollFrameTemplate")
+        noteSf:SetPoint("TOPLEFT", noteWrap, "TOPLEFT", 6, -5)
+        noteSf:SetPoint("BOTTOMRIGHT", noteWrap, "BOTTOMRIGHT", -24, 5)
+        reportUI.noteBox = CreateFrame("EditBox", nil, noteSf)
+        reportUI.noteBox:SetMultiLine(true)
+        reportUI.noteBox:SetAutoFocus(false)
+        reportUI.noteBox:SetFontObject(ChatFontNormal or AeternumGameFontHighlight)
+        reportUI.noteBox:SetWidth(370)
+        reportUI.noteBox:SetHeight(56)
+        reportUI.noteBox:SetMaxLetters(260)
+        noteSf:SetScrollChild(reportUI.noteBox)
+        noteSf:EnableMouse(true)
+        noteSf:SetScript("OnMouseDown", function() reportUI.noteBox:SetFocus() end)
+        reportUI.noteBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+
+        reportUI.err = f:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+        reportUI.err:SetPoint("BOTTOM", f, "BOTTOM", 0, 48)
+        reportUI.err:SetTextColor(0.90, 0.45, 0.40)
+
+        local clearErr = function()
+            if reportUI.err then
+                reportUI.err:SetText("")
+            end
+        end
+        reportUI.itemBox:SetScript("OnTextChanged", clearErr)
+        reportUI.noteBox:HookScript("OnTextChanged", clearErr)
+
+        local sendBtn = ns.UI.CreateButton(f, "Absenden", 130, 26)
+        sendBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOM", -8, 14)
+        sendBtn:SetScript("OnClick", function()
+            local ctx = reportUI.ctx
+            if not ctx or not ns.Feedback or type(ns.Feedback.Send) ~= "function" then
+                reportUI.err:SetText("Support-Modul nicht verfügbar.")
+                return
+            end
+            local proposal = FormatProposalInput(reportUI.itemBox:GetText(), ctx.area)
+            local note = CleanInline(reportUI.noteBox:GetText())
+            if proposal == "" and note == "" then
+                reportUI.err:SetText("Bitte ein Item oder einen Kommentar eingeben.")
+                return
+            end
+            local typeLabel = "Besseres Item"
+            for _, rt in ipairs(REPORT_TYPES) do
+                if rt.key == reportUI.selectedType then
+                    typeLabel = rt.label
+                    break
+                end
+            end
+            local title
+            if ctx.area == "gear" then
+                title = string.format("[BiS] %s %s - %s (%s)", ctx.classLabel, ctx.specLabel, ctx.slotLabel, ctx.phase == "p1" and "P1" or "Pre")
+            elseif ctx.area == "enchants" then
+                title = string.format("[BiS-VZ] %s %s - %s", ctx.classLabel, ctx.specLabel, ctx.slotLabel)
+            else
+                title = string.format("[BiS-Cons] %s %s", ctx.classLabel, ctx.specLabel)
+            end
+            local body = table.concat({
+                "Typ: " .. typeLabel,
+                "Bereich: " .. ctx.area,
+                "Klasse: " .. ctx.classToken,
+                "Spec: " .. ctx.specKey,
+                "Phase: " .. (ctx.phase or "-"),
+                "Slot: " .. (ctx.slotKey or "-"),
+                "Vorschlag: " .. (proposal ~= "" and proposal or "-"),
+                "Aktuell: " .. (ctx.currentText ~= "" and ctx.currentText or "-"),
+                "Hinweis: " .. (note ~= "" and note or "-"),
+            }, "\n")
+            local ok, err = ns.Feedback.Send(title, body, "G")
+            if ok then
+                f:Hide()
+                if DEFAULT_CHAT_FRAME then
+                    DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r BiS-Meldung wurde an die BiS-Pflege (Gildenleitung) gesendet.")
+                end
+            else
+                reportUI.err:SetText(err or "Meldung konnte nicht gesendet werden.")
+            end
+        end)
+
+        local cancelBtn = ns.UI.CreateButton(f, "Abbrechen", 130, 26)
+        cancelBtn:SetLook("plain")
+        cancelBtn:SetPoint("BOTTOMLEFT", f, "BOTTOM", 8, 14)
+        cancelBtn:SetScript("OnClick", function() f:Hide() end)
+
+        f:SetScript("OnHide", function()
+            reportUI.itemBox:ClearFocus()
+            reportUI.noteBox:ClearFocus()
+        end)
+        if type(UISpecialFrames) == "table" then
+            table.insert(UISpecialFrames, "AeternumBiSReportDialog")
+        end
+        if not reportUI.linkHooked and type(hooksecurefunc) == "function" then
+            reportUI.linkHooked = true
+            pcall(hooksecurefunc, "ChatEdit_InsertLink", function(link)
+                if reportUI.dlg and reportUI.dlg:IsShown() and reportUI.itemBox and reportUI.itemBox:HasFocus() and type(link) == "string" then
+                    reportUI.itemBox:SetText(FormatProposalInput(link, reportUI.ctx and reportUI.ctx.area or "gear"))
+                    reportUI.err:SetText("")
+                end
+            end)
+        end
+        reportUI.dlg = f
+        return f
+    end
+    local function OpenReportDialog()
+        if not selectedClass or not selectedSpec then
+            return
+        end
+        if activeTab ~= "consumables" and not selectedSlot then
+            return
+        end
+        local f = EnsureReportDialog()
+        local ctx = BuildReportContext()
+        reportUI.ctx = ctx
+        local phasePart = ctx.phase and (" · " .. ctx.phaseLabel) or ""
+        reportUI.ctxText:SetText(string.format("%s – %s · %s%s", ctx.classLabel, ctx.specLabel, ctx.slotLabel, phasePart))
+        reportUI.curText:SetText("Aktuell: " .. ctx.currentText)
+        reportUI.selectedType = "better"
+        for _, tb in ipairs(reportUI.typeBtns) do
+            tb:SetLook(tb.typeKey == reportUI.selectedType and "active" or "plain")
+        end
+        reportUI.itemBox:SetText("")
+        reportUI.noteBox:SetText("")
+        reportUI.err:SetText("")
+        local isGear = (ctx.area == "gear")
+        local eqId = isGear and GetEquippedInfo(ctx.slotToken) or nil
+        reportUI.eqBtn:SetShown(isGear)
+        reportUI.itemBox:SetWidth(isGear and 306 or 400)
+        if isGear then
+            reportUI.eqBtn:SetAlpha(eqId and 1 or 0.45)
+            reportUI.eqBtn:EnableMouse(eqId ~= nil)
+            reportUI.eqBtn:SetEnabled(eqId ~= nil)
+        end
+        f:Show()
+        f:Raise()
+    end
+
+    local reportBtn = ns.UI.CreateButton(detailPanel, "Fehler / Item melden", 152, 24)
+    reportBtn:SetLook("plain")
+    reportBtn.label:SetFontObject("AeternumGameFontNormalSmall")
+    reportBtn:SetPoint("BOTTOMRIGHT", detailPanel, "BOTTOMRIGHT", -10, 8)
+    reportBtn:SetFrameLevel(detailPanel:GetFrameLevel() + 5)
+    reportBtn:SetScript("OnClick", OpenReportDialog)
+    reportBtn:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("BiS-Fehler oder Item vorschlagen", 1, 0.82, 0.30)
+            GameTooltip:AddLine("Sendet eine strukturierte Meldung inkl. Klasse, Spec, Slot und Item-ID an die Gildenleitung / WoW-Bridge.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end
+    end)
+    reportBtn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    reportBtn:Hide()
+    reportUI.btn = reportBtn
 
     if not scoreUI.registered and ns.BiSScore and type(ns.BiSScore.RegisterOnChange) == "function" then
         scoreUI.registered = true

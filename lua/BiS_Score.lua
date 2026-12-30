@@ -1249,10 +1249,128 @@ local function ActiveTalentGroup()
     return nil
 end
 
-local function TabPoints(tab)
+local function TraitNodePoints(configID, nodeID)
+    local okN, info = pcall(C_Traits.GetNodeInfo, configID, nodeID)
+    if not okN or type(info) ~= "table" then
+        return nil, 0
+    end
+    local pts = tonumber(info.ranksPurchased)
+    if pts == nil then
+        pts = tonumber(info.currentRank)
+    end
+    return tonumber(info.posX), (pts and pts > 0) and pts or 0
+end
+
+-- WoW: Forever (16001) speichert alle 3 Talentbäume gemeinsam in einem C_Traits-Baum nebeneinander auf der X-Achse (posX).
+-- Die 2 größten Lücken in den sortierten eindeutigen posX-Werten trennen Baum 1, 2 und 3 klassenunabhängig.
+local function TraitTreePoints()
+    if type(C_ClassTalents) ~= "table" or type(C_ClassTalents.GetActiveConfigID) ~= "function" then
+        return nil
+    end
+    if type(C_Traits) ~= "table"
+        or type(C_Traits.GetConfigInfo) ~= "function"
+        or type(C_Traits.GetTreeNodes) ~= "function"
+        or type(C_Traits.GetNodeInfo) ~= "function" then
+        return nil
+    end
+    local okCfg, configID = pcall(C_ClassTalents.GetActiveConfigID)
+    if not okCfg or not configID then
+        return nil
+    end
+    local okInfo, cfgInfo = pcall(C_Traits.GetConfigInfo, configID)
+    if not okInfo or type(cfgInfo) ~= "table" or type(cfgInfo.treeIDs) ~= "table" or #cfgInfo.treeIDs == 0 then
+        return nil
+    end
+    local treeIDs = cfgInfo.treeIDs
+    if #treeIDs == 3 then
+        local totals = { 0, 0, 0 }
+        for tab = 1, 3 do
+            local okNodes, nodes = pcall(C_Traits.GetTreeNodes, treeIDs[tab])
+            if okNodes and type(nodes) == "table" then
+                for _, nodeID in ipairs(nodes) do
+                    local _, pts = TraitNodePoints(configID, nodeID)
+                    totals[tab] = totals[tab] + pts
+                end
+            end
+        end
+        return totals
+    end
+    local okNodes, nodes = pcall(C_Traits.GetTreeNodes, treeIDs[1])
+    if not okNodes or type(nodes) ~= "table" or #nodes == 0 then
+        return nil
+    end
+    local entries = {}
+    local seenX = {}
+    local xs = {}
+    for _, nodeID in ipairs(nodes) do
+        local x, pts = TraitNodePoints(configID, nodeID)
+        if x ~= nil then
+            entries[#entries + 1] = { x = x, pts = pts }
+            if not seenX[x] then
+                seenX[x] = true
+                xs[#xs + 1] = x
+            end
+        end
+    end
+    if #xs < 3 then
+        return nil
+    end
+    table.sort(xs)
+    local gaps = {}
+    for i = 1, #xs - 1 do
+        gaps[#gaps + 1] = { idx = i, gap = xs[i + 1] - xs[i] }
+    end
+    table.sort(gaps, function(a, b)
+        if a.gap ~= b.gap then
+            return a.gap > b.gap
+        end
+        return a.idx < b.idx
+    end)
+    local s1, s2 = gaps[1].idx, gaps[2].idx
+    if s1 > s2 then
+        s1, s2 = s2, s1
+    end
+    local cut1 = (xs[s1] + xs[s1 + 1]) / 2
+    local cut2 = (xs[s2] + xs[s2 + 1]) / 2
+    local totals = { 0, 0, 0 }
+    for _, e in ipairs(entries) do
+        if e.x < cut1 then
+            totals[1] = totals[1] + e.pts
+        elseif e.x < cut2 then
+            totals[2] = totals[2] + e.pts
+        else
+            totals[3] = totals[3] + e.pts
+        end
+    end
+    return totals
+end
+
+local function TabPointsLegacy(tab)
     local group = ActiveTalentGroup()
 
-    -- 1. Direkt über GetTalentTabInfo (unterstützt Classic- und moderne Rückgabe-Signaturen)
+    -- 1. Über einzelne Talentpunkte summieren (Classic-Fallback)
+    if type(GetNumTalents) == "function" and type(GetTalentInfo) == "function" then
+        local okCount, count = pcall(GetNumTalents, tab)
+        count = okCount and tonumber(count) or 0
+        local total = 0
+        for index = 1, count do
+            local ok, rank
+            if group ~= nil then
+                ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index, false, false, group)
+                if not ok or rank == nil then
+                    ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index)
+                end
+            else
+                ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index)
+            end
+            if ok then
+                total = total + (tonumber(rank) or 0)
+            end
+        end
+        return total
+    end
+
+    -- 2. Fallback: GetTalentTabInfo (Classic- und moderne Rückgabe-Signaturen, gegen Icon-FileIDs abgesichert)
     if type(GetTalentTabInfo) == "function" then
         local ok, a, _, c, _, e = pcall(GetTalentTabInfo, tab, false, false, group)
         if not ok or a == nil then
@@ -1265,29 +1383,45 @@ local function TabPoints(tab)
             else
                 spent = tonumber(c)
             end
-            if spent and spent > 0 then
+            if spent and spent > 0 and spent <= 100 then
                 return spent
             end
         end
     end
 
-    -- 2. Fallback: einzelne Talentpunkte summieren
-    if type(GetNumTalents) ~= "function" or type(GetTalentInfo) ~= "function" then
-        return 0
+    return 0
+end
+
+function S:GetTalentTabPoints()
+    local traitPts = TraitTreePoints()
+    if traitPts then
+        return traitPts
     end
-    local okCount, count = pcall(GetNumTalents, tab)
-    count = okCount and tonumber(count) or 0
-    local total = 0
-    for index = 1, count do
-        local ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index, false, false, group)
-        if not ok or rank == nil then
-            ok, _, _, _, _, rank = pcall(GetTalentInfo, tab, index)
-        end
-        if ok then
-            total = total + (tonumber(rank) or 0)
+    return { TabPointsLegacy(1), TabPointsLegacy(2), TabPointsLegacy(3) }
+end
+
+local function IsValidSpecForClass(classToken, specKey)
+    local tabs = classToken and TALENT_TABS[classToken]
+    if not tabs or type(specKey) ~= "string" then
+        return false
+    end
+    for _, key in ipairs(tabs) do
+        if key == specKey then
+            return true
         end
     end
-    return total
+    return false
+end
+
+function S:GetClassSpecs(classToken)
+    local tabs = classToken and TALENT_TABS[classToken]
+    local out = {}
+    if tabs then
+        for i, key in ipairs(tabs) do
+            out[i] = key
+        end
+    end
+    return out
 end
 
 function S:DetectPlayerSpec()
@@ -1296,9 +1430,10 @@ function S:DetectPlayerSpec()
     if not tabs then
         return nil
     end
+    local ptsList = S:GetTalentTabPoints()
     local best, bestPoints, tie = nil, 0, false
     for index, spec in ipairs(tabs) do
-        local pts = TabPoints(index)
+        local pts = tonumber(ptsList and ptsList[index]) or 0
         if pts > bestPoints then
             best, bestPoints, tie = spec, pts, false
         elseif pts == bestPoints and pts > 0 then
@@ -1312,6 +1447,10 @@ function S:DetectPlayerSpec()
 end
 
 function S:GetPreferredPlayerSpec()
+    local manual = S:GetOwnSpecSetting()
+    if manual then
+        return manual
+    end
     local detected = S:DetectPlayerSpec()
     if detected then
         return detected
@@ -1761,6 +1900,46 @@ function S:RefreshOwn()
     end
 end
 
+function S:GetOwnSpecSetting()
+    if type(AeternumDB) ~= "table" or type(AeternumDB.ownSpec) ~= "table" then
+        return nil
+    end
+    local own = OwnKey()
+    if not own then
+        return nil
+    end
+    local saved = AeternumDB.ownSpec[own]
+    local _, classToken = UnitClass("player")
+    if saved and IsValidSpecForClass(classToken, saved) then
+        return saved
+    end
+    return nil
+end
+
+function S:SetOwnSpec(specKey)
+    if type(AeternumDB) ~= "table" then
+        return false
+    end
+    local own = OwnKey()
+    if not own then
+        return false
+    end
+    local _, classToken = UnitClass("player")
+    if specKey ~= nil and not IsValidSpecForClass(classToken, specKey) then
+        return false
+    end
+    if type(AeternumDB.ownSpec) ~= "table" then
+        AeternumDB.ownSpec = {}
+    end
+    AeternumDB.ownSpec[own] = specKey
+    SaveOwnSnapshot(false)
+    NotifyListenersOnly()
+    if ns and type(ns.NotifySyncUpdated) == "function" then
+        ns:NotifySyncUpdated()
+    end
+    return true
+end
+
 function S:RegisterOnChange(fn)
     if type(fn) ~= "function" then
         return
@@ -1929,6 +2108,7 @@ eventFrame:RegisterEvent("CHARACTER_POINTS_CHANGED")
 eventFrame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_TALENT_UPDATE")
 pcall(eventFrame.RegisterEvent, eventFrame, "ACTIVE_TALENT_GROUP_CHANGED")
+pcall(eventFrame.RegisterEvent, eventFrame, "TRAIT_CONFIG_UPDATED")
 
 local function TryStart(tries)
     if syncStarted then

@@ -198,6 +198,12 @@ end
 -- Ausgegebene Talentpunkte eines Talentbaums (aktive Talentgruppe): Summe der Ränge aller Talente.
 -- Gleiche Abfrage wie in AchievementsClassic, sie funktioniert in WoW Forever.
 local function TabPoints(tab)
+    if ns.BiSScore and type(ns.BiSScore.GetTalentTabPoints) == "function" then
+        local pts = ns.BiSScore:GetTalentTabPoints()
+        if type(pts) == "table" and pts[tab] ~= nil then
+            return pts[tab]
+        end
+    end
     if type(GetNumTalents) ~= "function" or type(GetTalentInfo) ~= "function" then
         return 0
     end

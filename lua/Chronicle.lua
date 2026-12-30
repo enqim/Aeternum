@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Gilden-Chronik für Ordo Aeternum (WoW: Forever EU, Lua 5.1).
--- Erfasst relevante Gilden-Ereignisse live, dedupliziert & bündelt sie pro Tag (UTC),
+-- Erfasst relevante Gilden-Ereignisse live, dedupliziert & bündelt sie pro Tag (Ortszeit / MEZ/MESZ),
 -- verteilt das 7-Tage-Fenster inkl. `archivedUntil`-Quittung per Gossip-Sync (AETERNUM1)
 -- und entfernt Einträge erst nach Bestätigung durch die WoW-Bridge (Firestore-Archiv).
 --
@@ -135,9 +135,9 @@ local function Now()
     return 0
 end
 
-local function DateUTC(ts)
+local function DateLocal(ts)
     if type(date) == "function" then
-        return date("!%Y-%m-%d", ts or Now())
+        return date("%Y-%m-%d", ts or Now())
     end
     return "1970-01-01"
 end
@@ -556,7 +556,7 @@ local function MergeEntry(incoming, fromSync)
     end
     local dStr = incoming.date
     if type(dStr) ~= "string" or not dStr:match("^%d%d%d%d%-%d%d%-%d%d$") then
-        dStr = DateUTC(ts)
+        dStr = DateLocal(ts)
     end
     local prio = math.floor(tonumber(incoming.priority) or 1)
     if prio < 1 then prio = 1 elseif prio > 5 then prio = 5 end
@@ -1202,7 +1202,7 @@ function CH:OnRaidBossKill(encounterID, encInfo, guildNames)
     end
     SeedBossBaseline()
     local ts = Now()
-    local dStr = DateUTC(ts)
+    local dStr = DateLocal(ts)
     local bossName = (type(encInfo) == "table" and (encInfo.nameDE or encInfo.name)) or ("Boss #" .. tostring(encounterID or "?"))
     local instName = (type(encInfo) == "table" and encInfo.instance) or "Raid"
     local idKey = encounterID and ("id:" .. tostring(encounterID)) or nil
@@ -1262,7 +1262,7 @@ function CH:AddManualEvent(rawText)
         return false, "Bitte einen kurzen Text eingeben."
     end
     local ts = Now()
-    local dStr = DateUTC(ts)
+    local dStr = DateLocal(ts)
     local ok = RecordLocal({
         dedupKey = dStr .. ":EVENT:" .. RandId(ts),
         date = dStr,
@@ -1355,7 +1355,7 @@ function CH:OnOwnProfessionsScanned(ownName, profs)
             cur[key] = true
             if not isFirst and not prev[key] then
                 local ts = Now()
-                local dStr = DateUTC(ts)
+                local dStr = DateLocal(ts)
                 local label = C.PROF_LABELS[key] or key
                 RecordLocal({
                     dedupKey = dStr .. ":CRAFT:300",
@@ -1391,7 +1391,7 @@ function CH:OnOwnKeysScanned(ownName, mask)
         return -- Baseline beim ersten Scan
     end
     local ts = Now()
-    local dStr = DateUTC(ts)
+    local dStr = DateLocal(ts)
     for _, def in ipairs(ns.Keys.LIST or {}) do
         if C.KEY_CATEGORIES[def.category] then
             local p = 2 ^ (def.bit - 1)
@@ -1435,7 +1435,7 @@ local function CheckOwnMounts()
         cur[spellId] = known
         if not isFirst and known and not prev[spellId] then
             local ts = Now()
-            local dStr = DateUTC(ts)
+            local dStr = DateLocal(ts)
             RecordLocal({
                 dedupKey = dStr .. ":MOUNT:" .. tostring(spellId) .. ":" .. Slug(own),
                 date = dStr,
@@ -1461,7 +1461,7 @@ local function CheckRosterLevel60()
     end
     local isSeed = not st.rosterSeeded
     local ts = Now()
-    local dStr = DateUTC(ts)
+    local dStr = DateLocal(ts)
     for _, name in ipairs(roster.names) do
         local lvl = tonumber(roster.level and roster.level[name]) or 0
         local prev = tonumber(st.rosterLevels[name]) or 0
@@ -1527,7 +1527,7 @@ local function OnLootMessage(msg)
     end
     local itemName = liveName or bis.name or ("Item #" .. tostring(itemId))
     local ts = Now()
-    local dStr = DateUTC(ts)
+    local dStr = DateLocal(ts)
     RecordLocal({
         dedupKey = dStr .. ":LOOT:BIS",
         date = dStr,
@@ -1552,7 +1552,7 @@ local function OnSystemMessage(msg)
             local name = ns:StripRealm(joined)
             if name ~= "" then
                 local ts = Now()
-                local dStr = DateUTC(ts)
+                local dStr = DateLocal(ts)
                 RecordLocal({
                     dedupKey = dStr .. ":GUILD:JOIN",
                     date = dStr,
@@ -1583,7 +1583,7 @@ local function OnSystemMessage(msg)
             if qual >= 4 then
                 local own = OwnName()
                 local ts = Now()
-                local dStr = DateUTC(ts)
+                local dStr = DateLocal(ts)
                 RecordLocal({
                     dedupKey = dStr .. ":CRAFT:EPIC",
                     date = dStr,
@@ -1731,14 +1731,20 @@ end
 
 function CH:FormatDayHeader(dateStr)
     local now = Now()
-    local today = DateUTC(now)
-    local yesterday = DateUTC(now - 86400)
+    local today = DateLocal(now)
+    local yesterday = DateLocal(now - 86400)
+    if type(date) == "function" and type(time) == "function" then
+        local tNow = date("*t", now)
+        if type(tNow) == "table" then
+            yesterday = DateLocal(time({ year = tNow.year, month = tNow.month, day = tNow.day - 1, hour = 12 }))
+        end
+    end
     local y, m, d = tostring(dateStr or ""):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
     if not y then
         return tostring(dateStr or "")
     end
     local ts = type(time) == "function" and time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 }) or now
-    local wd = (type(date) == "function" and C.WEEKDAYS_DE[(tonumber(date("!%w", ts)) or 0) + 1]) or ""
+    local wd = (type(date) == "function" and C.WEEKDAYS_DE[(tonumber(date("%w", ts)) or 0) + 1]) or ""
     local formatted = string.format("%s, %s.%s.%s", wd, d, m, y)
     if dateStr == today then
         return "Heute – " .. formatted
@@ -1845,7 +1851,7 @@ function CH:Init()
             if tonumber(arg1) == 60 then
                 local own = OwnName()
                 local ts = Now()
-                local dStr = DateUTC(ts)
+                local dStr = DateLocal(ts)
                 RecordLocal({
                     dedupKey = dStr .. ":LEVEL:60",
                     date = dStr,

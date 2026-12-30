@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Haupt-Tab "Chronik" (direkt unter "Erfolge", order = 31).
--- Zeigt die letzten 7 UTC-Tage der Gilden-Chronik (max. 8 Einträge pro Tag),
+-- Zeigt die letzten 7 Tage (Ortszeit) der Gilden-Chronik (max. 8 Einträge pro Tag),
 -- kompaktes 1-Satz-Format mit Kategorie-Icon & Klassenfarben, Detail-Tooltip
 -- sowie "+ Eintrag"-Dialog für Gildenmeister & Offiziere (Prio 5).
 
