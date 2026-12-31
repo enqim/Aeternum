@@ -24,7 +24,67 @@ local scrollChild
 local countText
 local emptyText
 local motdText
+local versionPanelFrame
+local versionText
+local versionState
 local rowPool = {}
+
+local function FormatVersionTag(raw)
+    if type(raw) ~= "string" or raw == "" then
+        return ""
+    end
+    return raw:sub(1, 1) == "v" and raw or ("v" .. raw)
+end
+
+local function RefreshVersionInfo()
+    if not versionText then
+        return
+    end
+    local changelog = type(ns.CHANGELOG) == "table" and ns.CHANGELOG or {}
+    local info
+    if type(ns.VersionCheck) == "table" and type(ns.VersionCheck.GetUpdateInfo) == "function" then
+        info = ns.VersionCheck:GetUpdateInfo()
+    else
+        local rawVer = type(ns.GetVersion) == "function" and ns:GetVersion() or ""
+        info = {
+            own = rawVer,
+            isLocal = (rawVer == ""),
+            isOutdated = false,
+            newest = nil,
+            newestCount = 0,
+        }
+    end
+
+    local ownVer = FormatVersionTag(info.own)
+    if ownVer == "" then
+        ownVer = (changelog[1] and changelog[1].version) or "Entwicklung"
+    end
+    local newestVer = FormatVersionTag(info.newest)
+
+    versionState = {
+        ownVer = ownVer,
+        newestVer = newestVer,
+        isLocal = info.isLocal,
+        isOutdated = info.isOutdated,
+        newestCount = info.newestCount or 0,
+    }
+
+    if info.isLocal then
+        versionText:SetText("Deine Version: " .. ownVer .. " |cff9aa392(lokal)|r")
+    elseif info.isOutdated and newestVer ~= "" then
+        versionText:SetText("Deine Version: " .. ownVer .. " |cffff6655– Neu: " .. newestVer .. " (bitte updaten!)|r")
+    else
+        versionText:SetText("Deine Version: " .. ownVer .. " |cff73e084(aktuell)|r")
+    end
+
+    if versionPanelFrame and type(versionPanelFrame.SetBackdropBorderColor) == "function" then
+        if info.isOutdated then
+            versionPanelFrame:SetBackdropBorderColor(0.78, 0.36, 0.28, 0.95)
+        else
+            versionPanelFrame:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+        end
+    end
+end
 
 local function RefreshMotd()
     if not motdText then
@@ -225,12 +285,12 @@ local function Build(parent)
     local infoPanel = CreateFrame("Frame", nil, parent, panelTemplate)
     infoPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
     infoPanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -338, 0)
-    infoPanel:SetHeight(210)
+    infoPanel:SetHeight(198)
 
     -- eigener Bereich rechts daneben: Wünsche, Probleme, Kritik an die Gildenleitung
     local feedbackPanel = CreateFrame("Frame", nil, parent, panelTemplate)
     feedbackPanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
-    feedbackPanel:SetSize(330, 210)
+    feedbackPanel:SetSize(330, 198)
     if type(feedbackPanel.SetBackdrop) == "function" then
         feedbackPanel:SetBackdrop({
             bgFile = "Interface\\Buttons\\WHITE8x8",
@@ -360,7 +420,7 @@ local function Build(parent)
     divider:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -10, -92)
 
     for idx, lineText in ipairs(INFO_LINES) do
-        local lineY = -100 - ((idx - 1) * 20)
+        local lineY = -96 - ((idx - 1) * 19)
         local line = infoPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
         line:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 12, lineY)
         line:SetPoint("TOPRIGHT", infoPanel, "TOPRIGHT", -12, lineY)
@@ -371,18 +431,18 @@ local function Build(parent)
     end
 
     local contactsHeading = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    contactsHeading:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -218)
+    contactsHeading:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -204)
     contactsHeading:SetText("Aktuell online (Ansprechpartner)")
     contactsHeading:SetTextColor(0.72, 0.77, 0.63)
 
     countText = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    countText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -218)
+    countText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -204)
     countText:SetJustifyH("RIGHT")
     countText:SetTextColor(0.75, 0.78, 0.70)
 
     local listPanel = CreateFrame("Frame", nil, parent, panelTemplate)
-    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -238)
-    listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 92)
+    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -222)
+    listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 162)
 
     if type(listPanel.SetBackdrop) == "function" then
         listPanel:SetBackdrop({
@@ -429,9 +489,9 @@ local function Build(parent)
     emptyText:Hide()
 
     local motdPanel = CreateFrame("Frame", nil, parent, panelTemplate)
-    motdPanel:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
-    motdPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
-    motdPanel:SetHeight(84)
+    motdPanel:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 92)
+    motdPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 92)
+    motdPanel:SetHeight(64)
 
     if type(motdPanel.SetBackdrop) == "function" then
         motdPanel:SetBackdrop({
@@ -448,7 +508,7 @@ local function Build(parent)
     end
 
     local motdHeading = motdPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    motdHeading:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 12, -10)
+    motdHeading:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 12, -8)
     motdHeading:SetText("Gildennachricht des Tages")
     motdHeading:SetTextColor(0.72, 0.77, 0.63)
 
@@ -456,15 +516,103 @@ local function Build(parent)
     motdLine:SetTexture("Interface\\Buttons\\WHITE8x8")
     motdLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
     motdLine:SetHeight(ns:PixelSize(motdLine))
-    motdLine:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 10, -28)
-    motdLine:SetPoint("TOPRIGHT", motdPanel, "TOPRIGHT", -10, -28)
+    motdLine:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 10, -24)
+    motdLine:SetPoint("TOPRIGHT", motdPanel, "TOPRIGHT", -10, -24)
 
     motdText = motdPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    motdText:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 12, -34)
-    motdText:SetPoint("BOTTOMRIGHT", motdPanel, "BOTTOMRIGHT", -12, 8)
+    motdText:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 12, -30)
+    motdText:SetPoint("BOTTOMRIGHT", motdPanel, "BOTTOMRIGHT", -12, 6)
     motdText:SetJustifyH("LEFT")
     motdText:SetJustifyV("TOP")
     motdText:SetWordWrap(true)
+
+    local versionPanel = CreateFrame("Frame", nil, parent, panelTemplate)
+    versionPanelFrame = versionPanel
+    versionPanel:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
+    versionPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+    versionPanel:SetHeight(86)
+    versionPanel:EnableMouse(true)
+
+    if type(versionPanel.SetBackdrop) == "function" then
+        versionPanel:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8x8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        versionPanel:SetBackdropColor(0.11, 0.14, 0.13, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(versionPanel, 0.11, 0.14, 0.13)
+        versionPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+
+    local verHeading = versionPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    verHeading:SetPoint("TOPLEFT", versionPanel, "TOPLEFT", 12, -8)
+    verHeading:SetText("Addon-Version")
+    verHeading:SetTextColor(0.72, 0.77, 0.63)
+
+    local changelog = type(ns.CHANGELOG) == "table" and ns.CHANGELOG or {}
+    versionText = versionPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    versionText:SetPoint("TOPRIGHT", versionPanel, "TOPRIGHT", -12, -8)
+    versionText:SetJustifyH("RIGHT")
+    versionText:SetWordWrap(false)
+    versionText:SetTextColor(1.00, 0.82, 0.30)
+
+    local verLine = versionPanel:CreateTexture(nil, "ARTWORK")
+    verLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    verLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
+    verLine:SetHeight(ns:PixelSize(verLine))
+    verLine:SetPoint("TOPLEFT", versionPanel, "TOPLEFT", 10, -24)
+    verLine:SetPoint("TOPRIGHT", versionPanel, "TOPRIGHT", -10, -24)
+
+    for i = 1, 3 do
+        local entry = changelog[i]
+        if type(entry) == "table" and type(entry.version) == "string" and type(entry.text) == "string" then
+            local fs = versionPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
+            local ly = -30 - (i - 1) * 17
+            fs:SetPoint("TOPLEFT", versionPanel, "TOPLEFT", 12, ly)
+            fs:SetPoint("TOPRIGHT", versionPanel, "TOPRIGHT", -12, ly)
+            fs:SetJustifyH("LEFT")
+            fs:SetWordWrap(false)
+            local tagColor = (i == 1) and "|cffffd84d" or "|cffa8b394"
+            fs:SetText(tagColor .. entry.version .. ":|r " .. entry.text)
+            if i == 1 then
+                fs:SetTextColor(0.90, 0.92, 0.86)
+            else
+                fs:SetTextColor(0.76, 0.79, 0.72)
+            end
+        end
+    end
+
+    versionPanel:SetScript("OnEnter", function(self)
+        if not GameTooltip then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:ClearLines()
+        local ownVer = (versionState and versionState.ownVer) or ""
+        GameTooltip:AddLine("Aeternum – Deine Version: " .. ownVer, 1.00, 0.82, 0.30)
+        if versionState and versionState.isOutdated and versionState.newestVer ~= "" then
+            GameTooltip:AddLine("Neuere Version in der Gilde: " .. versionState.newestVer .. " – bitte updaten!", 1.00, 0.42, 0.33, true)
+        elseif versionState and not versionState.isLocal then
+            GameTooltip:AddLine("Du nutzt die aktuellste bekannte Version.", 0.45, 0.88, 0.52)
+        else
+            GameTooltip:AddLine("Lokale Entwicklungsversion.", 0.65, 0.70, 0.62)
+        end
+        for i = 1, 3 do
+            local entry = changelog[i]
+            if type(entry) == "table" and type(entry.version) == "string" and type(entry.text) == "string" then
+                GameTooltip:AddLine(entry.version .. ": " .. entry.text, 0.90, 0.92, 0.86, true)
+            end
+        end
+        GameTooltip:Show()
+    end)
+    versionPanel:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
 
     local motdFrame = CreateFrame("Frame")
     pcall(motdFrame.RegisterEvent, motdFrame, "GUILD_MOTD")
@@ -479,14 +627,24 @@ local function Build(parent)
         end
     end)
 
+    if type(ns.RegisterSyncListener) == "function" then
+        ns:RegisterSyncListener(function()
+            if rootFrame and rootFrame:IsVisible() then
+                RefreshVersionInfo()
+            end
+        end)
+    end
+
     RefreshContacts(true)
     RefreshMotd()
+    RefreshVersionInfo()
 end
 
 local function OnShow()
     ns:RequestGuildRoster()
     RefreshContacts(false)
     RefreshMotd()
+    RefreshVersionInfo()
 end
 
 ns:RegisterModule({

@@ -114,6 +114,29 @@ function VC:Check()
     return true
 end
 
+function VC:GetUpdateInfo()
+    local own = ns:GetVersion()
+    local ownParsed = ParseVersion(own)
+    if not ownParsed then
+        return {
+            own = own,
+            isLocal = true,
+            isOutdated = false,
+            newest = nil,
+            newestCount = 0,
+        }
+    end
+    local newest, newestText, count = FindNewest(Scheme(ownParsed))
+    local outdated = (newest ~= nil and Compare(newest, ownParsed) > 0)
+    return {
+        own = own,
+        isLocal = false,
+        isOutdated = outdated,
+        newest = newestText,
+        newestCount = count or 0,
+    }
+end
+
 -- Prüfung kurz verzögern und bündeln, damit viele Nachrichten nur eine Prüfung auslösen
 local function ScheduleCheck(delay)
     if scheduled or not started then

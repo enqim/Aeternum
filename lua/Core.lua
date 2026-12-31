@@ -20,6 +20,13 @@ function ns:GetVersion()
     return ""
 end
 
+-- Die letzten drei Release-Kurzinfos (neueste zuerst; Text = GitHub-Commit-Nachricht).
+ns.CHANGELOG = {
+    { version = "v1.10.3", text = "Hotfix: Schnell-Zielmarkierungen im Raid-Lead entfernt, Addon-Versionsbox ergänzt" },
+    { version = "v1.10.2", text = "Raid-Leiter-Toolkit inkl. Raid-Lead-Button und Sandbox (/aet rltest)" },
+    { version = "v1.10.1", text = "Statistik-Filter, Raid-Kader-Regel, Schlossknacker-Liste und Chronik-Fixes" },
+}
+
 function ns:GetFilter(group, key, defaultValue)
     local f = type(AeternumDB) == "table" and type(AeternumDB.filters) == "table"
         and type(AeternumDB.filters[group]) == "table" and AeternumDB.filters[group] or nil

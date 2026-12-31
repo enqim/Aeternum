@@ -2,7 +2,7 @@ local _, ns = ...
 
 -- UI für das Raid-Leiter-Toolkit:
 --   * Kompakter, frei verschiebbarer Raid-Lead-Button (nur für Raid-Leader / GM-Sandbox)
---   * Ausklappbares Schnellmenü (3 Bereiche + Schnell-Zielmarkierung)
+--   * Ausklappbares Schnellmenü (3 Bereiche)
 --   * Kompaktes Status-/Auswerte-Panel mit explizitem „In /raid posten“-Button
 --   * Optional dauerhaft sichtbares, kampfsicheres Cooldown-Mini-Fenster
 
@@ -12,18 +12,6 @@ local UI = ns.RaidLeadUI
 local K = {
     WHITE = "Interface\\Buttons\\WHITE8x8",
     ICON_CROWN = "Interface\\GroupFrame\\UI-Group-LeaderIcon",
-    ICON_MARKS = "Interface\\TargetingFrame\\UI-RaidTargetingIcons",
-    MARK_ORDER = {
-        { idx = 8, tip = "Totenkopf" },
-        { idx = 7, tip = "Kreuz" },
-        { idx = 6, tip = "Viereck" },
-        { idx = 5, tip = "Mond" },
-        { idx = 4, tip = "Dreieck" },
-        { idx = 3, tip = "Diamant" },
-        { idx = 2, tip = "Kreis" },
-        { idx = 1, tip = "Stern" },
-        { idx = 0, tip = "Markierung löschen" },
-    },
     MENU_W = 228,
     PANEL_W = 490,
     PANEL_H = 400,
@@ -108,19 +96,6 @@ local function MakeDraggable(frame, dbKey)
         self:StopMovingOrSizing()
         SavePos(self, dbKey)
     end)
-end
-
-local function SetMarkTexCoord(tex, idx)
-    if idx <= 0 then
-        tex:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
-        tex:SetTexCoord(0, 1, 0, 1)
-        return
-    end
-    tex:SetTexture(K.ICON_MARKS)
-    local zero = idx - 1
-    local col = zero % 4
-    local row = math.floor(zero / 4)
-    tex:SetTexCoord(col * 0.25, (col + 1) * 0.25, row * 0.25, (row + 1) * 0.25)
 end
 
 local function FormatRemaining(sec)
@@ -627,38 +602,6 @@ local function BuildMenu()
         m:Hide()
     end)
     Item("Wipe-Status", function() OpenTool("wipe") end)
-
-    y = y - 6
-    Heading("Schnell-Zielmarkierung")
-    local markX = 8
-    for _, mk in ipairs(K.MARK_ORDER) do
-        local mb = CreateFrame("Button", nil, m)
-        mb:SetSize(20, 20)
-        mb:SetPoint("TOPLEFT", m, "TOPLEFT", markX, y)
-        local tex = mb:CreateTexture(nil, "ARTWORK")
-        tex:SetAllPoints(mb)
-        SetMarkTexCoord(tex, mk.idx)
-        local hl = mb:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetTexture(K.WHITE)
-        hl:SetVertexColor(1, 1, 1, 0.25)
-        hl:SetAllPoints(mb)
-        mb:SetScript("OnClick", function()
-            if RL() then RL():SetTargetMark(mk.idx) end
-        end)
-        mb:SetScript("OnEnter", function(self)
-            if GameTooltip then
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:ClearLines()
-                GameTooltip:AddLine(mk.tip, 1, 1, 1)
-                GameTooltip:Show()
-            end
-        end)
-        mb:SetScript("OnLeave", function()
-            if GameTooltip then GameTooltip:Hide() end
-        end)
-        markX = markX + 23
-    end
-    y = y - 28
 
     m:SetHeight(-y + 6)
     m:Hide()

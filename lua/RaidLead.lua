@@ -1747,16 +1747,6 @@ function RL:GetCooldownList()
     return list
 end
 
--- 10. Schnell-Zielmarkierung
-function RL:SetTargetMark(index)
-    index = math.max(0, math.min(8, math.floor(tonumber(index) or 0)))
-    if type(SetRaidTarget) == "function" and type(UnitExists) == "function" and UnitExists("target") then
-        pcall(SetRaidTarget, "target", index)
-    else
-        Print("Kein Ziel ausgewählt.", true)
-    end
-end
-
 -- 11. Wipe-Status
 function RL:BuildWipeReport()
     local roster, zone = GetRaidRoster()
