@@ -399,7 +399,18 @@ local function GetState()
     if type(st.rosterLevels) ~= "table" then
         st.rosterLevels = {}
     end
+    if type(st.overflowSeen) ~= "table" then
+        st.overflowSeen = {}
+    end
     return st
+end
+
+local function GetOverflowSeen()
+    local st = GetState()
+    if st and type(st.overflowSeen) == "table" then
+        return st.overflowSeen
+    end
+    return S.overflowSeen
 end
 
 local function NotifyListeners()
@@ -503,6 +514,15 @@ local function Prune()
             end
         end
     end
+    -- Veraltete Overflow-Buckets (Eintrag nicht mehr vorhanden) entfernen
+    local ov = GetOverflowSeen()
+    if type(ov) == "table" then
+        for key in pairs(ov) do
+            if not db.entries[key] then
+                ov[key] = nil
+            end
+        end
+    end
     return removed
 end
 
@@ -533,10 +553,11 @@ local function MergeActors(dst, src, overflowKey)
                 seen[a.name] = copy
                 changed = true
             elseif overflowKey then
-                local bucket = S.overflowSeen[overflowKey]
+                local ovStore = GetOverflowSeen()
+                local bucket = ovStore[overflowKey]
                 if not bucket then
                     bucket = {}
-                    S.overflowSeen[overflowKey] = bucket
+                    ovStore[overflowKey] = bucket
                 end
                 if not bucket[a.name] then
                     bucket[a.name] = true
@@ -1701,7 +1722,8 @@ local function ImportGuildEventLog()
             end
         end
     end
-    for k, bucket in pairs(S.overflowSeen or {}) do
+    local ovStore = GetOverflowSeen()
+    for k, bucket in pairs(ovStore or {}) do
         if type(k) == "string" and k:find(":GUILD:JOIN", 1, true) and type(bucket) == "table" then
             for nm in pairs(bucket) do
                 knownJoins[nm] = true
@@ -1752,20 +1774,35 @@ local function ImportGuildEventLog()
     local anyAdded = false
     for _, dStr in ipairs(dateList) do
         local bucket = byDate[dStr]
-        local changed = RecordLocal({
-            dedupKey = dStr .. ":GUILD:JOIN",
-            date = dStr,
-            timestamp = bucket.ts,
-            updatedAt = now,
-            priority = 1,
-            category = "GUILD",
-            kind = "GUILD_JOIN",
-            title = "Neuzugänge",
-            actors = bucket.actors,
-            details = {},
-        })
-        if changed then
-            anyAdded = true
+        local key = dStr .. ":GUILD:JOIN"
+        local existing = db.entries[key]
+        -- Bereits überlaufene Alt-Einträge einmalig in overflowSeen übernehmen, ohne den Zähler weiter zu erhöhen
+        if existing and #(existing.actors or {}) >= C.MAX_ACTORS
+            and tonumber(existing.actorCount) and tonumber(existing.actorCount) > #(existing.actors or {})
+            and ovStore[key] == nil then
+            local seed = {}
+            for _, a in ipairs(bucket.actors) do
+                if type(a) == "table" and type(a.name) == "string" and a.name ~= "" then
+                    seed[a.name] = true
+                end
+            end
+            ovStore[key] = seed
+        else
+            local changed = RecordLocal({
+                dedupKey = key,
+                date = dStr,
+                timestamp = bucket.ts,
+                updatedAt = now,
+                priority = 1,
+                category = "GUILD",
+                kind = "GUILD_JOIN",
+                title = "Neuzugänge",
+                actors = bucket.actors,
+                details = {},
+            })
+            if changed then
+                anyAdded = true
+            end
         end
     end
     return anyAdded
