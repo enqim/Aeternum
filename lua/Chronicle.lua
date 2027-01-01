@@ -123,6 +123,7 @@ local S = {
     helloSeen = {},
     reqServed = {},
     overflowSeen = {},
+    lastLogQuery = 0,
     evFrame = nil,
 }
 
@@ -1046,16 +1047,15 @@ local function BeginCatchup()
     end
     local started = Now()
     local cutoff7 = started - C.VISIBLE_DAYS * 86400
-    local since = math.max(cutoff7, (tonumber(db.lastSync) or 0) - C.SINCE_MARGIN)
+    local since = cutoff7
     local myWm = math.floor(tonumber(db.archivedUntil) or 0)
     S.syncCollecting = true
     S.syncResponders = {}
     ns.Sync:Enqueue("CHHELLO|" .. math.floor(since) .. "|" .. myWm, "GUILD")
     ns.Sync:After(C.COLLECT_WINDOW, function()
         S.syncCollecting = false
-        local list, answered = {}, false
+        local list = {}
         for sender, count in pairs(S.syncResponders) do
-            answered = true
             if count > 0 then
                 list[#list + 1] = { sender = sender, count = count }
             end
@@ -1069,7 +1069,7 @@ local function BeginCatchup()
         for i = 1, math.min(C.MAX_REQ_SENDERS, #list) do
             ns.Sync:Enqueue("CHREQ|" .. math.floor(since), "WHISPER", list[i].sender)
         end
-        if answered then
+        if #list > 0 then
             db.lastSync = started
         end
     end)
@@ -1667,6 +1667,110 @@ local function OnSystemMessage(msg)
     end
 end
 
+-- Ingame-Gildenprotokoll (QueryGuildEventLog / GetGuildEventInfo) nach verpassten Beitritten durchsuchen
+function CH:QueryGuildJoinLog(force)
+    if not IsOwnGuildMember() or type(QueryGuildEventLog) ~= "function" then
+        return false
+    end
+    local now = Now()
+    if not force and now - (S.lastLogQuery or 0) < 120 then
+        return false
+    end
+    S.lastLogQuery = now
+    local ok = pcall(QueryGuildEventLog)
+    return ok == true
+end
+
+local function ImportGuildEventLog()
+    if not IsOwnGuildMember() or type(GetNumGuildEvents) ~= "function" or type(GetGuildEventInfo) ~= "function" then
+        return false
+    end
+    local db = GetDB()
+    if not db then
+        return false
+    end
+    local now = Now()
+    local cutoffLookback = now - (C.VISIBLE_DAYS + 2) * 86400
+    local knownJoins = {}
+    for _, entry in pairs(db.entries) do
+        if type(entry) == "table" and entry.kind == "GUILD_JOIN" and (tonumber(entry.timestamp) or 0) >= cutoffLookback then
+            for _, a in ipairs(entry.actors or {}) do
+                if type(a) == "table" and type(a.name) == "string" and a.name ~= "" then
+                    knownJoins[a.name] = true
+                end
+            end
+        end
+    end
+    for k, bucket in pairs(S.overflowSeen or {}) do
+        if type(k) == "string" and k:find(":GUILD:JOIN", 1, true) and type(bucket) == "table" then
+            for nm in pairs(bucket) do
+                knownJoins[nm] = true
+            end
+        end
+    end
+
+    local okNum, numEvents = pcall(GetNumGuildEvents)
+    if not okNum or type(numEvents) ~= "number" or numEvents <= 0 then
+        return false
+    end
+
+    local byDate = {}
+    local dateList = {}
+    for i = 1, numEvents do
+        local ok, evType, player1, _, _, years, months, days, hours = pcall(GetGuildEventInfo, i)
+        if ok and evType == "join" and type(player1) == "string" and player1 ~= "" then
+            local y = tonumber(years) or 0
+            local mo = tonumber(months) or 0
+            local d = tonumber(days) or 0
+            local h = tonumber(hours) or 0
+            if y == 0 and mo == 0 and d < C.VISIBLE_DAYS then
+                local stripped = ns:StripRealm(player1)
+                local name = (ns.ResolveGuildMemberName and ns:ResolveGuildMemberName(stripped)) or stripped
+                if name ~= "" and not knownJoins[name] then
+                    knownJoins[name] = true
+                    local ageSec = (math.max(0, d) * 86400) + (math.max(0, h) * 3600)
+                    local evTs = math.max(1, now - ageSec)
+                    local dStr = DateLocal(evTs)
+                    local bucket = byDate[dStr]
+                    if not bucket then
+                        bucket = { ts = evTs, actors = {} }
+                        byDate[dStr] = bucket
+                        dateList[#dateList + 1] = dStr
+                    elseif evTs > bucket.ts then
+                        bucket.ts = evTs
+                    end
+                    bucket.actors[#bucket.actors + 1] = { name = name, class = ResolveClass(name) }
+                end
+            end
+        end
+    end
+
+    if #dateList == 0 then
+        return false
+    end
+    table.sort(dateList)
+    local anyAdded = false
+    for _, dStr in ipairs(dateList) do
+        local bucket = byDate[dStr]
+        local changed = RecordLocal({
+            dedupKey = dStr .. ":GUILD:JOIN",
+            date = dStr,
+            timestamp = bucket.ts,
+            updatedAt = now,
+            priority = 1,
+            category = "GUILD",
+            kind = "GUILD_JOIN",
+            title = "Neuzugänge",
+            actors = bucket.actors,
+            details = {},
+        })
+        if changed then
+            anyAdded = true
+        end
+    end
+    return anyAdded
+end
+
 -- ---------------------------------------------------------------------------
 -- Formatierung (kompaktes 1-Satz-Format) & Abfrage-API
 
@@ -1898,7 +2002,16 @@ function CH:Init()
         ns.Sync:RegisterHandler("CHHELLO", HandleHello)
         ns.Sync:RegisterHandler("CHHAVE", HandleHave)
         ns.Sync:RegisterHandler("CHREQ", HandleReq)
-        ns.Sync:After(math.random(25, 45), BeginCatchup)
+        ns.Sync:After(math.random(12, 24), BeginCatchup)
+    end
+    if C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(5, function()
+            CH:QueryGuildJoinLog(false)
+        end)
+    elseif ns.Sync and type(ns.Sync.After) == "function" then
+        ns.Sync:After(5, function()
+            CH:QueryGuildJoinLog(false)
+        end)
     end
     if ns and type(ns.RegisterRosterListener) == "function" then
         ns:RegisterRosterListener(CheckRosterLevel60)
@@ -1912,6 +2025,7 @@ function CH:Init()
     pcall(f.RegisterEvent, f, "CHAT_MSG_SYSTEM")
     pcall(f.RegisterEvent, f, "LEARNED_SPELL_IN_TAB")
     pcall(f.RegisterEvent, f, "SPELLS_CHANGED")
+    pcall(f.RegisterEvent, f, "GUILD_EVENT_LOG_UPDATE")
     f:SetScript("OnEvent", function(_, event, arg1)
         if not IsOwnGuildMember() then
             return
@@ -1938,6 +2052,8 @@ function CH:Init()
             pcall(OnLootMessage, arg1)
         elseif event == "CHAT_MSG_SYSTEM" then
             pcall(OnSystemMessage, arg1)
+        elseif event == "GUILD_EVENT_LOG_UPDATE" then
+            pcall(ImportGuildEventLog)
         elseif event == "LEARNED_SPELL_IN_TAB" or event == "SPELLS_CHANGED" then
             pcall(CheckOwnMounts)
         end

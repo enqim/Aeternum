@@ -13,6 +13,7 @@ local zoneCheck
 local zoneRowsSlider, zoneRowsLabel
 local ZONE_ROWS_SLIDER = "AeternumZoneRowsSlider"
 local lfgAutoCheck, lfgAllCheck, lfgLevelCheck
+local raidCheckAutoCheck
 local optionChecks = {}
 local SyncChar = function() end
 local initializing = false
@@ -59,6 +60,9 @@ local function SyncSlider()
         local lvlOnly = ns.GroupFinderWindow:GetLevelOnly()
         lfgAllCheck:SetChecked(not lvlOnly)
         lfgLevelCheck:SetChecked(lvlOnly)
+    end
+    if raidCheckAutoCheck and ns.RaidCheck and type(ns.RaidCheck.GetAutoButton) == "function" then
+        raidCheckAutoCheck:SetChecked(ns.RaidCheck:GetAutoButton())
     end
     local P = ns.Planner
     if P and P.GetOption then
@@ -147,14 +151,14 @@ local function Build(root)
     end
 
     -- Abschnitt 1: Darstellung
-    local look = CreatePanel(-8, 142, "Darstellung", nil, "left")
+    local look = CreatePanel(-6, 126, "Darstellung", nil, "left")
 
     labelRef = look:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    labelRef:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -40)
+    labelRef:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -32)
     labelRef:SetTextColor(0.87, 0.89, 0.83)
 
     local slider = CreateFrame("Slider", SLIDER_NAME, look, "OptionsSliderTemplate")
-    slider:SetPoint("TOPLEFT", look, "TOPLEFT", 18, -74)
+    slider:SetPoint("TOPLEFT", look, "TOPLEFT", 18, -60)
     slider:SetWidth(280)
     slider:SetMinMaxValues(0, 50)
     slider:SetValueStep(1)
@@ -177,7 +181,7 @@ local function Build(root)
     end
 
     local hint = look:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    hint:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -108)
+    hint:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -92)
     hint:SetPoint("RIGHT", look, "RIGHT", -14, 0)
     hint:SetJustifyH("LEFT")
     hint:SetWordWrap(true)
@@ -193,11 +197,11 @@ local function Build(root)
     end)
 
     -- Abschnitt 2: Hauptmenü
-    local menuPanel = CreatePanel(-8, 142, "Weitere Anzeige", nil, "right")
+    local menuPanel = CreatePanel(-6, 126, "Weitere Anzeige", nil, "right")
 
     iconsCheck = CreateFrame("CheckButton", "AeternumMenuIconsCheck", menuPanel, "UICheckButtonTemplate")
     iconsCheck:SetSize(24, 24)
-    iconsCheck:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 12, -36)
+    iconsCheck:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 12, -34)
     iconsCheck:SetChecked(ns.UI:GetMenuIcons())
     local iconsLabel = menuPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     iconsLabel:SetPoint("LEFT", iconsCheck, "RIGHT", 4, 0)
@@ -212,7 +216,7 @@ local function Build(root)
 
     plateCheck = CreateFrame("CheckButton", "AeternumNameplateIconCheck", menuPanel, "UICheckButtonTemplate")
     plateCheck:SetSize(24, 24)
-    plateCheck:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 12, -66)
+    plateCheck:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 12, -64)
     plateCheck:SetChecked(ns:GetNameplateIcon())
     local plateLabel = menuPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     plateLabel:SetPoint("LEFT", plateCheck, "RIGHT", 4, 0)
@@ -235,14 +239,14 @@ local function Build(root)
     end)
 
     -- Abschnitt 3: Schriftgröße
-    local fontPanel = CreatePanel(-158, 142, "Schrift", nil, "left")
+    local fontPanel = CreatePanel(-138, 126, "Schrift", nil, "left")
 
     fontLabelRef = fontPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    fontLabelRef:SetPoint("TOPLEFT", fontPanel, "TOPLEFT", 14, -36)
+    fontLabelRef:SetPoint("TOPLEFT", fontPanel, "TOPLEFT", 14, -30)
     fontLabelRef:SetTextColor(0.87, 0.89, 0.83)
 
     local fontSlider = CreateFrame("Slider", FONT_SLIDER_NAME, fontPanel, "OptionsSliderTemplate")
-    fontSlider:SetPoint("TOPLEFT", fontPanel, "TOPLEFT", 18, -70)
+    fontSlider:SetPoint("TOPLEFT", fontPanel, "TOPLEFT", 18, -58)
     fontSlider:SetWidth(240)
     fontSlider:SetMinMaxValues(80, 130)
     fontSlider:SetValueStep(5)
@@ -261,7 +265,7 @@ local function Build(root)
         fText:SetText("")
     end
     local fontHint = fontPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
-    fontHint:SetPoint("TOPLEFT", fontPanel, "TOPLEFT", 14, -98)
+    fontHint:SetPoint("TOPLEFT", fontPanel, "TOPLEFT", 14, -84)
     fontHint:SetPoint("RIGHT", fontPanel, "RIGHT", -14, 0)
     fontHint:SetJustifyH("LEFT")
     fontHint:SetWordWrap(true)
@@ -276,10 +280,10 @@ local function Build(root)
     end)
 
     -- Abschnitt 4: Zurücksetzen (rechts neben der Schrift)
-    local reset = CreatePanel(-158, 142, "Zurücksetzen", nil, "right")
+    local reset = CreatePanel(-138, 126, "Zurücksetzen", nil, "right")
 
     local resetHint = reset:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    resetHint:SetPoint("TOPLEFT", reset, "TOPLEFT", 14, -36)
+    resetHint:SetPoint("TOPLEFT", reset, "TOPLEFT", 14, -30)
     resetHint:SetPoint("RIGHT", reset, "RIGHT", -14, 0)
     resetHint:SetJustifyH("LEFT")
     resetHint:SetWordWrap(true)
@@ -288,7 +292,7 @@ local function Build(root)
 
     local resetButton = CreateFrame("Button", "AeternumResetSettingsButton", reset, "UIPanelButtonTemplate")
     resetButton:SetSize(200, 24)
-    resetButton:SetPoint("BOTTOMLEFT", reset, "BOTTOMLEFT", 14, 12)
+    resetButton:SetPoint("BOTTOMLEFT", reset, "BOTTOMLEFT", 14, 10)
     resetButton:SetText("Auf Standard zurücksetzen")
     resetButton:SetScript("OnClick", function()
         if type(StaticPopup_Show) == "function" then
@@ -297,7 +301,7 @@ local function Build(root)
     end)
 
     -- Abschnitt 5: Über-Block "Ingame-Fenster" (Gildies der Zone + Aktuelle Gruppensuche)
-    local winPanel = CreatePanel(-308, 144, "Ingame-Fenster", nil, nil)
+    local winPanel = CreatePanel(-270, 128, "Ingame-Fenster", nil, nil)
 
     local winHint = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
     winHint:SetPoint("TOPRIGHT", winPanel, "TOPRIGHT", -14, -12)
@@ -308,14 +312,14 @@ local function Build(root)
     winHLine:SetTexture("Interface\\Buttons\\WHITE8x8")
     winHLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
     winHLine:SetHeight(ns:PixelSize(winHLine))
-    winHLine:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 10, -28)
-    winHLine:SetPoint("TOPRIGHT", winPanel, "TOPRIGHT", -10, -28)
+    winHLine:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 10, -26)
+    winHLine:SetPoint("TOPRIGHT", winPanel, "TOPRIGHT", -10, -26)
 
     local winVLine = winPanel:CreateTexture(nil, "BORDER")
     winVLine:SetTexture("Interface\\Buttons\\WHITE8x8")
     winVLine:SetVertexColor(0.29, 0.33, 0.31, 0.65)
     winVLine:SetWidth(ns:PixelSize(winVLine))
-    winVLine:SetPoint("TOP", winPanel, "TOP", 0, -34)
+    winVLine:SetPoint("TOP", winPanel, "TOP", 0, -32)
     winVLine:SetPoint("BOTTOM", winPanel, "BOTTOM", 0, 10)
 
     local function MakeInfoIcon(parentFrame, anchor, onEnter, onLeave)
@@ -338,7 +342,7 @@ local function Build(root)
 
     -- Linke Spalte: Gildies der Zone
     local zoneTitle = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
-    zoneTitle:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 14, -34)
+    zoneTitle:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 14, -31)
     zoneTitle:SetTextColor(0.92, 0.92, 0.94)
     zoneTitle:SetText("Gildies der Zone")
     MakeInfoIcon(winPanel, zoneTitle, function(self)
@@ -353,7 +357,7 @@ local function Build(root)
 
     zoneCheck = CreateFrame("CheckButton", "AeternumZoneAutoCheck", winPanel, "UICheckButtonTemplate")
     zoneCheck:SetSize(24, 24)
-    zoneCheck:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 12, -56)
+    zoneCheck:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 12, -50)
     zoneCheck:SetChecked(ns.ZoneMembers and type(ns.ZoneMembers.GetAuto) == "function" and ns.ZoneMembers:GetAuto())
     local zoneLabel = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     zoneLabel:SetPoint("LEFT", zoneCheck, "RIGHT", 4, 0)
@@ -369,10 +373,10 @@ local function Build(root)
     end)
 
     zoneRowsLabel = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
-    zoneRowsLabel:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 14, -84)
+    zoneRowsLabel:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 14, -76)
     zoneRowsLabel:SetTextColor(0.87, 0.89, 0.83)
     local zoneSlider = CreateFrame("Slider", ZONE_ROWS_SLIDER, winPanel, "OptionsSliderTemplate")
-    zoneSlider:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 18, -104)
+    zoneSlider:SetPoint("TOPLEFT", winPanel, "TOPLEFT", 18, -94)
     zoneSlider:SetWidth(210)
     zoneSlider:SetMinMaxValues(5, 20)
     zoneSlider:SetValueStep(1)
@@ -405,7 +409,7 @@ local function Build(root)
 
     -- Rechte Spalte: Aktuelle Gruppensuche
     local lfgTitle = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontHighlight")
-    lfgTitle:SetPoint("TOPLEFT", winPanel, "TOP", 14, -34)
+    lfgTitle:SetPoint("TOPLEFT", winPanel, "TOP", 14, -31)
     lfgTitle:SetTextColor(0.92, 0.92, 0.94)
     lfgTitle:SetText("Aktuelle Gruppensuche")
     MakeInfoIcon(winPanel, lfgTitle, function(self)
@@ -420,7 +424,7 @@ local function Build(root)
 
     lfgAutoCheck = CreateFrame("CheckButton", "AeternumLfgWinAutoCheck", winPanel, "UICheckButtonTemplate")
     lfgAutoCheck:SetSize(24, 24)
-    lfgAutoCheck:SetPoint("TOPLEFT", winPanel, "TOP", 12, -56)
+    lfgAutoCheck:SetPoint("TOPLEFT", winPanel, "TOP", 12, -50)
     lfgAutoCheck:SetChecked(not (ns.GroupFinderWindow and type(ns.GroupFinderWindow.GetAuto) == "function") or ns.GroupFinderWindow:GetAuto())
     local lfgAutoLabel = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     lfgAutoLabel:SetPoint("LEFT", lfgAutoCheck, "RIGHT", 4, 0)
@@ -436,7 +440,7 @@ local function Build(root)
     end)
 
     local lfgFilterLabel = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalSmall")
-    lfgFilterLabel:SetPoint("TOPLEFT", winPanel, "TOP", 14, -84)
+    lfgFilterLabel:SetPoint("TOPLEFT", winPanel, "TOP", 14, -76)
     lfgFilterLabel:SetTextColor(0.75, 0.78, 0.70)
     lfgFilterLabel:SetText("Angezeigte Suchen:")
 
@@ -448,7 +452,7 @@ local function Build(root)
 
     lfgAllCheck = CreateFrame("CheckButton", "AeternumLfgWinAllCheck", winPanel, "UICheckButtonTemplate")
     lfgAllCheck:SetSize(22, 22)
-    lfgAllCheck:SetPoint("TOPLEFT", winPanel, "TOP", 12, -102)
+    lfgAllCheck:SetPoint("TOPLEFT", winPanel, "TOP", 12, -94)
     local lfgAllLabel = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     lfgAllLabel:SetPoint("LEFT", lfgAllCheck, "RIGHT", 2, 0)
     lfgAllLabel:SetTextColor(0.87, 0.89, 0.83)
@@ -462,7 +466,7 @@ local function Build(root)
 
     lfgLevelCheck = CreateFrame("CheckButton", "AeternumLfgWinLevelCheck", winPanel, "UICheckButtonTemplate")
     lfgLevelCheck:SetSize(22, 22)
-    lfgLevelCheck:SetPoint("TOPLEFT", winPanel, "TOP", 110, -102)
+    lfgLevelCheck:SetPoint("TOPLEFT", winPanel, "TOP", 110, -94)
     local lfgLevelLabel = winPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
     lfgLevelLabel:SetPoint("LEFT", lfgLevelCheck, "RIGHT", 2, 0)
     lfgLevelLabel:SetTextColor(0.87, 0.89, 0.83)
@@ -474,6 +478,34 @@ local function Build(root)
         UpdateLfgModeChecks()
     end)
     UpdateLfgModeChecks()
+
+    -- Abschnitt 6: Pre-Raid-Check (schwebender Ingame-Button)
+    local rcPanel = CreatePanel(-404, 62, "Pre-Raid-Check", nil, nil)
+    raidCheckAutoCheck = CreateFrame("CheckButton", "AeternumRaidCheckAutoCheck", rcPanel, "UICheckButtonTemplate")
+    raidCheckAutoCheck:SetSize(24, 24)
+    raidCheckAutoCheck:SetPoint("TOPLEFT", rcPanel, "TOPLEFT", 12, -30)
+    raidCheckAutoCheck:SetChecked(not (ns.RaidCheck and type(ns.RaidCheck.GetAutoButton) == "function") or ns.RaidCheck:GetAutoButton())
+    local rcLabel = rcPanel:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormal")
+    rcLabel:SetPoint("LEFT", raidCheckAutoCheck, "RIGHT", 4, 0)
+    rcLabel:SetPoint("RIGHT", rcPanel, "RIGHT", -12, 0)
+    rcLabel:SetJustifyH("LEFT")
+    rcLabel:SetWordWrap(false)
+    rcLabel:SetTextColor(0.87, 0.89, 0.83)
+    rcLabel:SetText("Schwebenden Raid-Check-Button anzeigen (in Raids & ≤ 30 Min. vor bestätigtem Raid)")
+    raidCheckAutoCheck:SetScript("OnClick", function(self)
+        if ns.RaidCheck and type(ns.RaidCheck.SetAutoButton) == "function" then
+            ns.RaidCheck:SetAutoButton(self:GetChecked() and true or false)
+        end
+    end)
+    raidCheckAutoCheck:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Pre-Raid-Check Button", 1, 0.82, 0)
+        GameTooltip:AddLine("Blendet den verschiebbaren Button automatisch in einer Raidgruppe oder bis zu 30 Minuten vor einem bestätigten Gildenraid ein. Die Leiste im Terminplaner (Raids) bleibt immer sichtbar. Zum Testen: /aet rctest.", 0.85, 0.85, 0.80, true)
+        GameTooltip:Show()
+    end)
+    raidCheckAutoCheck:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
 
     -- Reiter "Termine": Erinnerungsfenster
     local rem = CreatePanel(-8, 220, "Erinnerungen", termine)

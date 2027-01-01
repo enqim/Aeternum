@@ -6,7 +6,7 @@ local _, ns = ...
 -- Wire-Format (Prefix AETERNUM1, Kanal RAID, <= 255 Bytes, `|`-sicher):
 --   RLQ|<reqId>|<kind>|<arg>                                       (nur vom Raid-Leader!)
 --   RLG|<reqId>|<minDur>/<avgDur>|<badFlags>|<hasReq>|<ench>/<tot>
---   RLC|<reqId>|<hp>,<mp>,<prot>,<food>,<flask>,<reagTag>:<reagCnt>
+--   RLC|<reqId>|<hp>,<mp>,<prot>,<food>,<flask>,<reagTag>:<reagCnt>[,<elixir>]
 --   RLCD|<spellId>|<remSec>|<durSec>
 
 ns.RaidLead = ns.RaidLead or {}
@@ -81,7 +81,8 @@ local K = {
         SHAMAN  = { tag = "ANKH",  label = "Ankh",            ids = { 17030 }, min = 3 },
         MAGE    = { tag = "ARC",   label = "Arkanpulver",     ids = { 17020 }, min = 15 },
         DRUID   = { tag = "SEED",  label = "Dornenwurzel",    ids = { 17026, 17034, 17035, 17036, 17037, 17038 }, min = 10 },
-        ROGUE   = { tag = "TOOLS", label = "Diebeswerkzeug",  ids = { 5060, 5530 }, min = 1 },
+        HUNTER  = { tag = "AMMO",  label = "Pfeile/Kugeln",   ids = {}, isAmmo = true, min = 200 },
+        ROGUE   = { tag = "POIS",  label = "Gifte",           ids = { 5060, 5530 }, isPoison = true, min = 4 },
     },
     COLOR = {
         OK     = { 0.45, 0.88, 0.52 },
@@ -183,8 +184,9 @@ local function GetDB()
     if db.hidden == nil then db.hidden = false end
     if db.sandbox == nil then db.sandbox = false end
     if db.showCdFrame == nil then db.showCdFrame = false end
-    if type(db.reqItemId) ~= "number" then db.reqItemId = 15138 end
+    if type(db.reqItemId) ~= "number" then db.reqItemId = 0 end
     if type(db.keyId) ~= "string" or db.keyId == "" then db.keyId = "ony" end
+    if type(db.activeRaidKey) ~= "string" or db.activeRaidKey == "" then db.activeRaidKey = "ony" end
     if type(AeternumDB.raidAttendance) ~= "table" then
         AeternumDB.raidAttendance = {}
     end
@@ -214,6 +216,67 @@ local function Notify(kind)
     for _, fn in ipairs(S.callbacks) do
         pcall(fn, kind)
     end
+end
+
+function RL:GetActiveRaidKey()
+    return GetDB().activeRaidKey or "ony"
+end
+
+function RL:SetActiveRaidKey(raidKey)
+    if type(raidKey) == "string" and raidKey ~= "" then
+        GetDB().activeRaidKey = raidKey
+        Notify("gear")
+        Notify("consumables")
+    end
+end
+
+function RL:GetActiveRequirements()
+    local raidKey = self:GetActiveRaidKey()
+    local own = OwnName()
+    if ns.Planner and type(ns.Planner.GetRaidReqs) == "function" then
+        local cfg, isCustom = ns.Planner.GetRaidReqs(own, raidKey)
+        return cfg, isCustom, raidKey
+    end
+    return {
+        durRed = K.DUR_WARN_PCT,
+        badItems = true,
+        enchMode = 1,
+        reqItemId = 0,
+        hpPot = 5,
+        mpPot = 5,
+        flaskMode = 1,
+        food = 5,
+        protType = "none",
+        protCount = 0,
+    }, false, raidKey
+end
+
+local function RaidLabel(raidKey)
+    if ns.Raids and type(ns.Raids.Get) == "function" then
+        local r = ns.Raids:Get(raidKey)
+        if r then
+            return r.de or r.name or raidKey
+        end
+    end
+    return tostring(raidKey or "ony")
+end
+
+local function MatchesProtFilter(low, protType)
+    if not protType or protType == "0" or protType == "none" or protType == "any" then
+        return true
+    end
+    if protType == "fire" then
+        return low:find("feuerschutz", 1, true) or low:find("fire protection", 1, true)
+    elseif protType == "shadow" then
+        return low:find("schattenschutz", 1, true) or low:find("shadow protection", 1, true)
+    elseif protType == "nature" then
+        return low:find("naturschutz", 1, true) or low:find("nature protection", 1, true)
+    elseif protType == "frost" then
+        return low:find("frostschutz", 1, true) or low:find("frost protection", 1, true)
+    elseif protType == "arcane" then
+        return low:find("arkanschutz", 1, true) or low:find("arcane protection", 1, true)
+    end
+    return true
 end
 
 function RL:IsRaidLeader()
@@ -674,8 +737,8 @@ local function ScanOwnGear(reqItemId)
     }
 end
 
-local function ScanOwnConsumables()
-    local hp, mp, prot, food, flask = 0, 0, 0, 0, 0
+local function ScanOwnConsumables(protType)
+    local hp, mp, prot, food, flask, elixir = 0, 0, 0, 0, 0, 0
     local classToken = ""
     if type(UnitClass) == "function" then
         local _, tok = UnitClass("player")
@@ -695,20 +758,41 @@ local function ScanOwnConsumables()
         for slot = 1, slots do
             local id, cnt, link = GetContainerItemInfoSafe(bag, slot)
             if id and cnt and cnt > 0 then
-                if reagIdSet[id] then
-                    reagCnt = reagCnt + cnt
-                end
                 local nm = link and link:match("%[(.-)%]") or ""
                 local low = (ns and type(ns.LowerUTF8) == "function") and ns:LowerUTF8(nm) or nm:lower()
+                if reagIdSet[id] then
+                    if not (reagDef and reagDef.isPoison) then
+                        reagCnt = reagCnt + cnt
+                    end
+                elseif reagDef and reagDef.isAmmo then
+                    local isProj = false
+                    if C_Item and type(C_Item.GetItemInfoInstant) == "function" then
+                        local _, _, _, _, _, classId = C_Item.GetItemInfoInstant(id)
+                        if classId == 6 then
+                            isProj = true
+                        end
+                    end
+                    if isProj or (low ~= "" and (low:find("pfeil") or low:find("kugel") or low:find("arrow") or low:find("bullet"))) then
+                        reagCnt = reagCnt + cnt
+                    end
+                elseif reagDef and reagDef.isPoison and low ~= "" then
+                    if (low:find("gift") or low:find("poison")) and not low:find("gegengift") and not low:find("antidote") then
+                        reagCnt = reagCnt + cnt
+                    end
+                end
                 if low ~= "" then
                     if low:find("heiltrank") or low:find("healing potion") or low:find("gesundheitsstein") or low:find("healthstone") then
                         hp = hp + cnt
                     elseif low:find("manatrank") or low:find("mana potion") or low:find("dunkle rune") or low:find("dämonische rune") then
                         mp = mp + cnt
                     elseif low:find("schutztrank") or low:find("protection potion") then
-                        prot = prot + cnt
+                        if MatchesProtFilter(low, protType) then
+                            prot = prot + cnt
+                        end
                     elseif low:find("fläschchen") or low:find("flask") then
                         flask = flask + cnt
+                    elseif low:find("elixier") or low:find("elixir") or low:find("destillat") then
+                        elixir = elixir + cnt
                     elseif low:find("suppe") or low:find("steak") or low:find("fisch") or low:find("mahl") or low:find("dumpling") or low:find("filet") or low:find("kotelett") then
                         food = food + cnt
                     end
@@ -723,6 +807,7 @@ local function ScanOwnConsumables()
         prot = prot,
         food = food,
         flask = flask,
+        elixir = elixir,
         reagTag = reagDef and reagDef.tag or "",
         reagCnt = reagCnt,
         ts = Now(),
@@ -860,9 +945,9 @@ local function HandleQuery(parts, channel, shortSender, sender)
                 reqId, g.minDur, g.avgDur, flags, g.hasReq and 1 or 0, g.enchHave, g.enchTot)
             ns.Sync:SendRaid(msg)
         elseif kind == "C" then
-            local c = ScanOwnConsumables()
-            local msg = string.format("RLC|%s|%d,%d,%d,%d,%d,%s:%d",
-                reqId, c.hp, c.mp, c.prot, c.food, c.flask, c.reagTag or "", c.reagCnt or 0)
+            local c = ScanOwnConsumables(arg)
+            local msg = string.format("RLC|%s|%d,%d,%d,%d,%d,%s:%d,%d",
+                reqId, c.hp, c.mp, c.prot, c.food, c.flask, c.reagTag or "", c.reagCnt or 0, c.elixir or 0)
             ns.Sync:SendRaid(msg)
         elseif kind == "CD" then
             for _, cd in ipairs(ScanOwnCooldowns()) do
@@ -902,11 +987,18 @@ local function HandleConsResp(parts, channel, shortSender)
     S.seenRaidAddon[name] = true
     local payload = tostring(parts[3] or "")
     local hp, mp, prot, food, flask, rest = payload:match("^(%d+),(%d+),(%d+),(%d+),(%d+),?(.*)$")
-    local reagTag, reagCnt = "", 0
+    local reagTag, reagCnt, elixir = "", 0, 0
     if rest and rest ~= "" then
-        local t, c = rest:match("^([^:]*):(%d+)$")
-        reagTag = t or ""
-        reagCnt = tonumber(c) or 0
+        local t, c, e = rest:match("^([^:]*):(%d+),(%d+)$")
+        if t then
+            reagTag = t
+            reagCnt = tonumber(c) or 0
+            elixir = tonumber(e) or 0
+        else
+            local t2, c2 = rest:match("^([^:]*):(%d+)$")
+            reagTag = t2 or ""
+            reagCnt = tonumber(c2) or 0
+        end
     end
     S.consData[name] = {
         hp = tonumber(hp) or 0,
@@ -914,6 +1006,7 @@ local function HandleConsResp(parts, channel, shortSender)
         prot = tonumber(prot) or 0,
         food = tonumber(food) or 0,
         flask = tonumber(flask) or 0,
+        elixir = elixir,
         reagTag = reagTag,
         reagCnt = reagCnt,
         ts = Now(),
@@ -1058,8 +1151,10 @@ end
 -- 2. Gear- & Haltbarkeits-Scanner
 function RL:StartGearCheck(reqItemId)
     local db = GetDB()
+    local req = self:GetActiveRequirements()
+    local scanReqId = (reqItemId ~= nil) and (tonumber(reqItemId) or 0) or (tonumber(req.reqItemId) or 0)
     if reqItemId ~= nil then
-        db.reqItemId = tonumber(reqItemId) or 0
+        db.reqItemId = scanReqId
     end
     if self:IsSandboxActive() then
         S.activeGearReq = nil
@@ -1072,10 +1167,10 @@ function RL:StartGearCheck(reqItemId)
     S.gearData = {}
     local own = OwnName()
     if own ~= "" then
-        S.gearData[own] = ScanOwnGear(db.reqItemId)
+        S.gearData[own] = ScanOwnGear(scanReqId)
     end
     if ns.Sync and self:IsRaidLeader() then
-        ns.Sync:SendRaid(string.format("RLQ|%s|G|%d", reqId, db.reqItemId or 0))
+        ns.Sync:SendRaid(string.format("RLQ|%s|G|%d", reqId, scanReqId))
         ns.Sync:After(K.SYNC_COLLECT_SEC, function()
             if S.activeGearReq == reqId then
                 S.activeGearReq = nil
@@ -1089,14 +1184,24 @@ function RL:StartGearCheck(reqItemId)
 end
 
 function RL:BuildGearReport()
-    local db = GetDB()
+    local req, isCustom, raidKey = self:GetActiveRequirements()
     local roster = GetRaidRoster()
     local isSb = self:IsSandboxActive()
     local data = isSb and EnsureSandbox().gear or S.gearData
-    local reqId = tonumber(db.reqItemId) or 0
+    local reqId = tonumber(req.reqItemId) or 0
+    local durRed = tonumber(req.durRed) or 0
+    local checkBad = (req.badItems ~= false)
+    local enchMode = tonumber(req.enchMode)
+    if enchMode == nil then enchMode = 1 end
     local reqLabel = nil
-    for _, it in ipairs(K.REQ_ITEMS) do
-        if it.id == reqId and reqId > 0 then reqLabel = it.label end
+    if reqId > 0 then
+        for _, it in ipairs(K.REQ_ITEMS) do
+            if it.id == reqId then reqLabel = it.label end
+        end
+        if not reqLabel and C_Item and type(C_Item.GetItemNameByID) == "function" then
+            reqLabel = C_Item.GetItemNameByID(reqId)
+        end
+        reqLabel = reqLabel or ("Item #" .. tostring(reqId))
     end
 
     local lowDur, badItems, noReq, lowEnch, noAddon, waiting = {}, {}, {}, {}, {}, {}
@@ -1116,16 +1221,16 @@ function RL:BuildGearReport()
                 end
             else
                 checked = checked + 1
-                if (g.minDur or 100) < K.DUR_WARN_PCT then
+                if durRed > 0 and (g.minDur or 100) < durRed then
                     lowDur[#lowDur + 1] = ColoredName(m.name, m.class) .. string.format(" (%d%%)", g.minDur)
                 end
-                if type(g.badFlags) == "string" and g.badFlags ~= "" then
+                if checkBad and type(g.badFlags) == "string" and g.badFlags ~= "" then
                     badItems[#badItems + 1] = ColoredName(m.name, m.class) .. " (" .. g.badFlags .. ")"
                 end
                 if reqId > 0 and g.hasReq == false then
                     noReq[#noReq + 1] = ColoredName(m.name, m.class)
                 end
-                if (g.enchTot or 0) > 0 and (g.enchHave or 0) < g.enchTot then
+                if enchMode > 0 and (g.enchTot or 0) > 0 and (g.enchHave or 0) < g.enchTot then
                     lowEnch[#lowEnch + 1] = ColoredName(m.name, m.class) .. string.format(" (%d/%d)", g.enchHave, g.enchTot)
                 end
             end
@@ -1145,12 +1250,18 @@ function RL:BuildGearReport()
             lines[#lines + 1] = MakeLine(label .. ": OK", K.COLOR.OK)
         end
     end
-    Add(string.format("Haltbarkeit < %d%%", K.DUR_WARN_PCT), lowDur, K.COLOR.BAD)
-    Add("Fehl-Items (Angel/Reitgerte)", badItems, K.COLOR.BAD)
-    if reqLabel then
-        Add("Fehlt: " .. reqLabel, noReq, K.COLOR.WARN)
+    if durRed > 0 then
+        Add(string.format("Haltbarkeit < %d%%", durRed), lowDur, K.COLOR.BAD)
     end
-    Add("Unverzauberte Hauptslots", lowEnch, K.COLOR.WARN)
+    if checkBad then
+        Add("Fehl-Items (Angel/Reitgerte)", badItems, K.COLOR.BAD)
+    end
+    if reqLabel then
+        Add("Fehlt: " .. reqLabel, noReq, K.COLOR.BAD)
+    end
+    if enchMode > 0 then
+        Add(enchMode >= 2 and "Unverzauberte Hauptslots (Pflicht)" or "Unverzauberte Hauptslots", lowEnch, enchMode >= 2 and K.COLOR.BAD or K.COLOR.WARN)
+    end
     if #waiting > 0 then
         lines[#lines + 1] = MakeLine(string.format("Warte auf Antwort (%d): %s", #waiting, table.concat(waiting, ", ")), K.COLOR.BLUE)
     end
@@ -1158,9 +1269,10 @@ function RL:BuildGearReport()
         lines[#lines + 1] = MakeLine(string.format("Nicht prüfbar / kein Addon (%d): %s", #noAddon, table.concat(noAddon, ", ")), K.COLOR.MUTED)
     end
 
+    local src = isCustom and "eigene Vorgaben" or "Standard"
     return {
         title = "Gear- & Haltbarkeits-Scanner",
-        summary = string.format("Geprüft: %d · Kein Addon: %d%s", checked, #noAddon, S.activeGearReq and " · scannt…" or ""),
+        summary = string.format("%s (%s) · Geprüft: %d · Kein Addon: %d%s", RaidLabel(raidKey), src, checked, #noAddon, S.activeGearReq and " · scannt…" or ""),
         lines = lines,
         chatLines = chatLines,
         pending = S.activeGearReq ~= nil,
@@ -1169,6 +1281,7 @@ end
 
 -- 3. Verbrauchs- & Reagenzien-Check
 function RL:StartConsumableCheck()
+    local req = self:GetActiveRequirements()
     if self:IsSandboxActive() then
         S.activeConsReq = nil
         Notify("consumables")
@@ -1180,10 +1293,10 @@ function RL:StartConsumableCheck()
     S.consData = {}
     local own = OwnName()
     if own ~= "" then
-        S.consData[own] = ScanOwnConsumables()
+        S.consData[own] = ScanOwnConsumables(req.protType)
     end
     if ns.Sync and self:IsRaidLeader() then
-        ns.Sync:SendRaid(string.format("RLQ|%s|C|0", reqId))
+        ns.Sync:SendRaid(string.format("RLQ|%s|C|%s", reqId, req.protType or "none"))
         ns.Sync:After(K.SYNC_COLLECT_SEC, function()
             if S.activeConsReq == reqId then
                 S.activeConsReq = nil
@@ -1197,10 +1310,19 @@ function RL:StartConsumableCheck()
 end
 
 function RL:BuildConsumableReport()
+    local req, isCustom, raidKey = self:GetActiveRequirements()
+    local hpSoll = tonumber(req.hpPot) or 0
+    local mpSoll = tonumber(req.mpPot) or 0
+    local flaskMode = tonumber(req.flaskMode)
+    if flaskMode == nil then flaskMode = 1 end
+    local foodSoll = tonumber(req.food) or 0
+    local protType = req.protType or "none"
+    local protSoll = (protType ~= "none") and (tonumber(req.protCount) or 0) or 0
+
     local roster = GetRaidRoster()
     local isSb = self:IsSandboxActive()
     local data = isSb and EnsureSandbox().cons or S.consData
-    local lowHp, lowMp, lowProt, lowFood, lowReag, noAddon, waiting = {}, {}, {}, {}, {}, {}, {}
+    local lowHp, lowMp, lowFlask, lowProt, lowFood, lowReag, noAddon, waiting = {}, {}, {}, {}, {}, {}, {}, {}
     local checked = 0
 
     for _, m in ipairs(roster) do
@@ -1218,10 +1340,23 @@ function RL:BuildConsumableReport()
                 end
             else
                 checked = checked + 1
-                if (c.hp or 0) < 2 then lowHp[#lowHp + 1] = ColoredName(m.name, m.class) .. " (" .. tostring(c.hp or 0) .. ")" end
-                if K.MANA_CLASSES[m.class] and (c.mp or 0) < 2 then lowMp[#lowMp + 1] = ColoredName(m.name, m.class) .. " (" .. tostring(c.mp or 0) .. ")" end
-                if (c.prot or 0) < 1 then lowProt[#lowProt + 1] = ColoredName(m.name, m.class) end
-                if (c.food or 0) < 2 then lowFood[#lowFood + 1] = ColoredName(m.name, m.class) end
+                if hpSoll > 0 and (c.hp or 0) < hpSoll then
+                    lowHp[#lowHp + 1] = ColoredName(m.name, m.class) .. " (" .. tostring(c.hp or 0) .. ")"
+                end
+                if mpSoll > 0 and K.MANA_CLASSES[m.class] and (c.mp or 0) < mpSoll then
+                    lowMp[#lowMp + 1] = ColoredName(m.name, m.class) .. " (" .. tostring(c.mp or 0) .. ")"
+                end
+                if flaskMode == 2 and (c.flask or 0) < 1 then
+                    lowFlask[#lowFlask + 1] = ColoredName(m.name, m.class)
+                elseif flaskMode == 1 and (c.flask or 0) < 1 and (c.elixir or 0) < 2 then
+                    lowFlask[#lowFlask + 1] = ColoredName(m.name, m.class)
+                end
+                if protSoll > 0 and (c.prot or 0) < protSoll then
+                    lowProt[#lowProt + 1] = ColoredName(m.name, m.class) .. " (" .. tostring(c.prot or 0) .. ")"
+                end
+                if foodSoll > 0 and (c.food or 0) < foodSoll then
+                    lowFood[#lowFood + 1] = ColoredName(m.name, m.class) .. " (" .. tostring(c.food or 0) .. ")"
+                end
                 local rDef = K.REAGENT_DEFS[m.class]
                 if rDef and (c.reagCnt or 0) < rDef.min then
                     lowReag[#lowReag + 1] = ColoredName(m.name, m.class) .. string.format(" (%s: %d)", rDef.label, c.reagCnt or 0)
@@ -1243,10 +1378,15 @@ function RL:BuildConsumableReport()
             lines[#lines + 1] = MakeLine(label .. ": OK", K.COLOR.OK)
         end
     end
-    Add("Wenig Heiltränke (< 2)", lowHp, K.COLOR.BAD)
-    Add("Wenig Manatränke (< 2)", lowMp, K.COLOR.WARN)
-    Add("Keine Schutztränke", lowProt, K.COLOR.WARN)
-    Add("Wenig Bufffood (< 2)", lowFood, K.COLOR.WARN)
+    if hpSoll > 0 then Add(string.format("Wenig Heiltränke (< %d)", hpSoll), lowHp, K.COLOR.BAD) end
+    if mpSoll > 0 then Add(string.format("Wenig Manatränke (< %d)", mpSoll), lowMp, K.COLOR.WARN) end
+    if flaskMode == 2 then
+        Add("Kein Fläschchen (Pflicht)", lowFlask, K.COLOR.BAD)
+    elseif flaskMode == 1 then
+        Add("Wenig Fläschchen/Elixiere", lowFlask, K.COLOR.WARN)
+    end
+    if protSoll > 0 then Add(string.format("Wenig Schutztränke (< %d)", protSoll), lowProt, K.COLOR.WARN) end
+    if foodSoll > 0 then Add(string.format("Wenig Bufffood (< %d)", foodSoll), lowFood, K.COLOR.WARN) end
     Add("Wenig Klassenreagenzien", lowReag, K.COLOR.BAD)
     if #waiting > 0 then
         lines[#lines + 1] = MakeLine(string.format("Warte auf Antwort (%d): %s", #waiting, table.concat(waiting, ", ")), K.COLOR.BLUE)
@@ -1255,9 +1395,10 @@ function RL:BuildConsumableReport()
         lines[#lines + 1] = MakeLine(string.format("Nicht prüfbar / kein Addon (%d): %s", #noAddon, table.concat(noAddon, ", ")), K.COLOR.MUTED)
     end
 
+    local src = isCustom and "eigene Vorgaben" or "Standard"
     return {
         title = "Verbrauchs- & Reagenzien-Check",
-        summary = string.format("Geprüft: %d · Kein Addon: %d%s", checked, #noAddon, S.activeConsReq and " · scannt…" or ""),
+        summary = string.format("%s (%s) · Geprüft: %d · Kein Addon: %d%s", RaidLabel(raidKey), src, checked, #noAddon, S.activeConsReq and " · scannt…" or ""),
         lines = lines,
         chatLines = chatLines,
         pending = S.activeConsReq ~= nil,

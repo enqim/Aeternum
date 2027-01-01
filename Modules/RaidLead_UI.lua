@@ -280,8 +280,21 @@ local function BuildPanel()
 
     do
         local b = NewBar("consumables")
+        local rDrop = ns.UI:CreateDropdown(b, 185, "Raid wählen", RL() and RL():GetActiveRaidKey() or "ony", function()
+            local opts = {}
+            for _, r in ipairs((ns.Raids and ns.Raids.list) or {}) do
+                opts[#opts + 1] = { key = r.key, label = r.de or r.name or r.key }
+            end
+            return opts
+        end, function(val)
+            if RL() and val then
+                RL():SetActiveRaidKey(val)
+                RL():StartConsumableCheck()
+            end
+        end, true)
+        rDrop:SetPoint("LEFT", b, "LEFT", 0, 0)
         local btn = ns.UI.CreateButton(b, "Erneut scannen", 118, 22)
-        btn:SetPoint("LEFT", b, "LEFT", 0, 0)
+        btn:SetPoint("LEFT", rDrop, "RIGHT", 8, 0)
         btn.label:SetFontObject("AeternumGameFontNormalSmall")
         btn:SetScript("OnClick", function()
             if RL() then RL():StartConsumableCheck() end
@@ -290,18 +303,21 @@ local function BuildPanel()
 
     do
         local b = NewBar("gear")
-        local dd = ns.UI:CreateDropdown(b, 210, "Pflichtitem wählen", RL() and RL():GetDB().reqItemId or 15138, function()
+        local rDrop = ns.UI:CreateDropdown(b, 185, "Raid wählen", RL() and RL():GetActiveRaidKey() or "ony", function()
             local opts = {}
-            for _, it in ipairs((RL() and RL():GetConstants().REQ_ITEMS) or {}) do
-                opts[#opts + 1] = { key = it.id, label = it.label }
+            for _, r in ipairs((ns.Raids and ns.Raids.list) or {}) do
+                opts[#opts + 1] = { key = r.key, label = r.de or r.name or r.key }
             end
             return opts
         end, function(val)
-            if RL() then RL():StartGearCheck(val) end
+            if RL() and val then
+                RL():SetActiveRaidKey(val)
+                RL():StartGearCheck()
+            end
         end, true)
-        dd:SetPoint("LEFT", b, "LEFT", 0, 0)
+        rDrop:SetPoint("LEFT", b, "LEFT", 0, 0)
         local btn = ns.UI.CreateButton(b, "Erneut scannen", 118, 22)
-        btn:SetPoint("LEFT", dd, "RIGHT", 8, 0)
+        btn:SetPoint("LEFT", rDrop, "RIGHT", 8, 0)
         btn.label:SetFontObject("AeternumGameFontNormalSmall")
         btn:SetScript("OnClick", function()
             if RL() then RL():StartGearCheck() end

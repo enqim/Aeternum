@@ -554,15 +554,25 @@ local function SetSubTab(which)
     if state.tabOwnBtn then
         state.tabOwnBtn:SetLook(which == "own" and "active" or "plain")
     end
+    if state.tabReqsBtn then
+        state.tabReqsBtn:SetLook(which == "reqs" and "active" or "plain")
+    end
     if state.allView then
         state.allView:SetShown(which == "all")
     end
     if state.ownView then
         state.ownView:SetShown(which == "own")
     end
+    if state.reqsView then
+        state.reqsView:SetShown(which == "reqs")
+    end
     if which == "all" then
         LayoutPanels(state.allView, state.leadersPanel, state.membersPanel, 0.38)
         RefreshAllTeamsView()
+    elseif which == "reqs" then
+        if type(RP.RefreshReqsView) == "function" then
+            RP.RefreshReqsView()
+        end
     else
         LayoutPanels(state.ownView, state.ownTeamPanel, state.guildPanel, 0.46)
         RefreshOwnView()
@@ -581,23 +591,41 @@ function RP.RefreshTeamsView()
     local leader = IsLeader(own)
     local officer = IsOfficerOrGM(own)
     if state.tabBar then
-        state.tabBar:SetShown(leader)
+        state.tabBar:SetShown(true)
     end
-    local topY = leader and -36 or -26
+    if state.tabOwnBtn then
+        state.tabOwnBtn:SetShown(leader)
+    end
+    if state.tabReqsBtn then
+        state.tabReqsBtn:ClearAllPoints()
+        if leader and state.tabOwnBtn then
+            state.tabReqsBtn:SetPoint("LEFT", state.tabOwnBtn, "RIGHT", 8, 0)
+        else
+            state.tabReqsBtn:SetPoint("LEFT", state.tabAllBtn, "RIGHT", 8, 0)
+        end
+        state.tabReqsBtn:SetShown(true)
+    end
+    local topY = -36
     state.allView:ClearAllPoints()
     state.allView:SetPoint("TOPLEFT", state.root, "TOPLEFT", 0, topY)
     state.allView:SetPoint("BOTTOMRIGHT", state.root, "BOTTOMRIGHT", 0, 0)
     state.ownView:ClearAllPoints()
     state.ownView:SetPoint("TOPLEFT", state.root, "TOPLEFT", 0, topY)
     state.ownView:SetPoint("BOTTOMRIGHT", state.root, "BOTTOMRIGHT", 0, 0)
+    if state.reqsView then
+        state.reqsView:ClearAllPoints()
+        state.reqsView:SetPoint("TOPLEFT", state.root, "TOPLEFT", 0, topY)
+        state.reqsView:SetPoint("BOTTOMRIGHT", state.root, "BOTTOMRIGHT", 0, 0)
+    end
     if state.heading then
-        state.heading:SetShown(not leader)
-        state.heading:SetText("Raid-Teams")
+        state.heading:SetShown(false)
     end
     local target = state.tab
     if not leader then
-        target = "all"
-    elseif target ~= "all" and target ~= "own" then
+        if target ~= "all" and target ~= "reqs" then
+            target = "all"
+        end
+    elseif target ~= "all" and target ~= "own" and target ~= "reqs" then
         target = officer and "all" or "own"
     end
     SetSubTab(target)
@@ -625,6 +653,13 @@ function RP.BuildTeamsView(parent)
         SetSubTab("own")
     end)
     state.tabOwnBtn = tabOwnBtn
+
+    local tabReqsBtn = MakeButton(tabBar, "Raidanforderungen", 150, 26)
+    tabReqsBtn:SetPoint("LEFT", tabOwnBtn, "RIGHT", 8, 0)
+    tabReqsBtn:SetScript("OnClick", function()
+        SetSubTab("reqs")
+    end)
+    state.tabReqsBtn = tabReqsBtn
 
     local heading = parent:CreateFontString(nil, "ARTWORK", "AeternumGameFontNormalLarge")
     heading:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -2)
@@ -864,4 +899,14 @@ function RP.BuildTeamsView(parent)
 
     ownView:Hide()
     allView:Hide()
+
+    -- Sub-View: Raidanforderungen (je Raid-Lead & je Raid, für Raid-Kader lesend)
+    local reqsView = CreateFrame("Frame", nil, parent)
+    reqsView:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -36)
+    reqsView:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+    reqsView:Hide()
+    state.reqsView = reqsView
+    if type(RP.BuildReqsView) == "function" then
+        RP.BuildReqsView(reqsView)
+    end
 end

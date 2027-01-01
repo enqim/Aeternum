@@ -3420,11 +3420,28 @@ RefreshAll = function()
     board.mineBtn:ClearAllPoints()
     board.mineBtn:SetPoint("TOPLEFT", board.lv, "TOPLEFT", (S.mode == "D") and 300 or 0, -2)
     board.mineBtn:SetShown(not isRaidList and hasAny)
+    local listTop = showRaidBar and -58 or -36
+    if board.raidCheckStrip and board.raidCheckStrip.frame then
+        board.raidCheckStrip.frame:SetShown(isRaidList)
+        if isRaidList then
+            local stripY = showRaidBar and -58 or -2
+            board.raidCheckStrip.frame:ClearAllPoints()
+            board.raidCheckStrip.frame:SetPoint("TOPLEFT", board.lv, "TOPLEFT", 0, stripY)
+            board.raidCheckStrip.frame:SetPoint("TOPRIGHT", board.lv, "TOPRIGHT", -24, stripY)
+            local okRefresh = pcall(board.raidCheckStrip.Refresh, board.raidCheckStrip)
+            if okRefresh then
+                local okH, h = pcall(board.raidCheckStrip.GetHeight, board.raidCheckStrip)
+                if okH and type(h) == "number" and h > 0 then
+                    listTop = stripY - h - 6
+                end
+            end
+        end
+    end
     board.scroll:ClearAllPoints()
-    board.scroll:SetPoint("TOPLEFT", board.lv, "TOPLEFT", 0, showRaidBar and -58 or -36)
+    board.scroll:SetPoint("TOPLEFT", board.lv, "TOPLEFT", 0, listTop)
     board.scroll:SetPoint("BOTTOMRIGHT", board.lv, "BOTTOMRIGHT", -24, 0)
     board.empty:ClearAllPoints()
-    board.empty:SetPoint("TOPLEFT", board.lv, "TOPLEFT", 4, showRaidBar and -70 or -48)
+    board.empty:SetPoint("TOPLEFT", board.lv, "TOPLEFT", 4, listTop - 12)
     RefreshDetail()
 end
 RP.SetRefreshAll(RefreshAll)
@@ -3861,6 +3878,12 @@ local function Build(parent)
     board.count:SetPoint("TOPRIGHT", lv, "TOPRIGHT", -26, -8)
     board.count:SetJustifyH("RIGHT")
     board.count:SetTextColor(0.64, 0.67, 0.60)
+    if ns.RaidCheckUI and type(ns.RaidCheckUI.CreatePlannerStrip) == "function" then
+        board.raidCheckStrip = ns.RaidCheckUI:CreatePlannerStrip(lv, function()
+            RefreshAll()
+        end)
+        board.raidCheckStrip.frame:Hide()
+    end
     board.scroll = CreateFrame("ScrollFrame", "AeternumPlannerScroll", lv, "UIPanelScrollFrameTemplate")
     board.scroll:SetPoint("TOPLEFT", lv, "TOPLEFT", 0, -36)
     board.scroll:SetPoint("BOTTOMRIGHT", lv, "BOTTOMRIGHT", -24, 0)

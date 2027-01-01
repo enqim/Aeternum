@@ -431,6 +431,41 @@ local function BuildKeyringSet()
     return set
 end
 
+-- Wo liegt ein Schlüssel des eigenen Charakters aktuell?
+-- Rückgabe: "char" (Tasche/Schlüsselbund/angelegt) | "bank" (gecacht oder offen auf Bank) | "missing" | nil
+function K:GetOwnKeyLocation(keyId)
+    local def = K:GetDef(keyId)
+    if not def then
+        return nil
+    end
+    local keyring = BuildKeyringSet()
+    local onBank = false
+    for _, id in ipairs(def.ids) do
+        local bagCount = GetItemCountSafe(id, false)
+        if bagCount > 0 or keyring[id] or IsEquippedSafe(id) then
+            return "char"
+        end
+        if isBankOpen then
+            local totalCount = GetItemCountSafe(id, true)
+            if totalCount > bagCount then
+                onBank = true
+            end
+        end
+    end
+    if onBank then
+        return "bank"
+    end
+    if not isBankOpen then
+        local bankStore = GetBankStore()
+        local own = OwnKey()
+        local bankMask = (bankStore and own and tonumber(bankStore[own])) or 0
+        if HasBit(bankMask, def.bit) then
+            return "bank"
+        end
+    end
+    return "missing"
+end
+
 local function ScanOwnKeys(ownName, bankOpen)
     local keyring = BuildKeyringSet()
     local charMask = 0

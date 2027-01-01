@@ -1481,6 +1481,47 @@ function ns.CraftersShowRecipe(id, category, name)
     RefreshList(true)
 end
 
+-- Handwerker nach Beruf vorgefiltert öffnen (z. B. Direkt-Link aus dem Pre-Raid-Check).
+function ns.CraftersShowProfession(profKey)
+    if type(profKey) ~= "string" or not PROFESSIONS[profKey] then
+        return
+    end
+    LOCKPICK.active = false
+    RefreshLockpickButton()
+    recipeFilter = nil
+    selectedProfession = profKey
+    ns:SetFilterString("crafters", "profession", profKey)
+    if profDropdown and type(profDropdown.SetValue) == "function" then
+        profDropdown:SetValue(profKey)
+    end
+    searchQuery = ""
+    onlineOnly, maxSkillOnly, recipesOnly, classFilter = false, false, false, nil
+    if searchBoxW then
+        searchBoxW:SetText("")
+        searchBoxW:ClearFocus()
+    end
+    if onlineCheckW then
+        onlineCheckW:SetChecked(false)
+    end
+    if maxCheckW then
+        maxCheckW:SetChecked(false)
+    end
+    if recipesCheckW then
+        recipesCheckW:SetChecked(false)
+    end
+    if classDropdown and type(classDropdown.SetValue) == "function" then
+        classDropdown:SetValue(nil)
+    end
+    SanitizeSortKey()
+    lastRenderKey = nil
+    if ns.UI and type(ns.UI.OpenTab) == "function" then
+        ns.UI:OpenTab("crafters")
+    elseif ns.UI and type(ns.UI.SelectTab) == "function" then
+        ns.UI:SelectTab("crafters")
+    end
+    RefreshList(true)
+end
+
 -- Alle Berufe zusammen: Chars gesamt und davon online
 local function ComputeAllStats()
     local craftersData = GetCraftersData()

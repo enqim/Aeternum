@@ -371,6 +371,9 @@ local function DB()
     if type(d.teams) ~= "table" then
         d.teams = {}
     end
+    if type(d.raidReqs) ~= "table" then
+        d.raidReqs = {}
+    end
     if type(d.polls) ~= "table" then
         d.polls = {}
     end
@@ -1359,6 +1362,15 @@ local function SendAll(target)
             end
         end
     end
+    for leader, perRaid in pairs(DB().raidReqs) do
+        if type(perRaid) == "table" then
+            for raidKey, rec in pairs(perRaid) do
+                if type(rec) == "table" and (tonumber(rec.t) or 0) > 0 and RP.SendRaidReqs then
+                    RP.SendRaidReqs(leader, raidKey, rec, "WHISPER", target)
+                end
+            end
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -1515,6 +1527,273 @@ function RP.GetAllTeams()
         return ns:LowerUTF8(a.leader) < ns:LowerUTF8(b.leader)
     end)
     return out
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Raidanforderungen (je Raid-Lead & je Raid, gildenweit synchronisiert)
+-- ---------------------------------------------------------------------------------------------
+
+local DEFAULT_REQS = {
+    durRed = 30,       -- 0 (aus), 20, 30, 50, 70
+    badItems = true,   -- Angel / Reitgerte / Karotte prüfen
+    enchMode = 1,      -- 0 = aus, 1 = Hinweis (Gelb), 2 = Pflicht (Rot)
+    reqItemId = 0,     -- 0 = keines, z.B. 15138 = Onyxia-Schuppenumhang
+    hpPot = 5,         -- 0..20
+    mpPot = 5,         -- 0..20
+    flaskMode = 1,     -- 0 = aus, 1 = Elixiere reichen, 2 = Fläschchen Pflicht
+    food = 5,          -- 0..20
+    protType = "none", -- "none"|"fire"|"shadow"|"nature"|"frost"|"arcane"|"any"
+    protCount = 0,     -- 0..10
+}
+
+local VALID_PROT = {
+    none = true,
+    fire = true,
+    shadow = true,
+    nature = true,
+    frost = true,
+    arcane = true,
+    any = true,
+}
+
+local function CopyReqDefaults()
+    local c = {}
+    for k, v in pairs(DEFAULT_REQS) do
+        c[k] = v
+    end
+    return c
+end
+
+local function ClampInt(v, minV, maxV, fallback)
+    local n = tonumber(v)
+    if not n then
+        return fallback
+    end
+    n = math.floor(n + 0.5)
+    if n < minV then n = minV end
+    if n > maxV then n = maxV end
+    return n
+end
+
+local function NormalizeRaidReqs(cfg)
+    local out = CopyReqDefaults()
+    if type(cfg) ~= "table" then
+        return out
+    end
+    out.durRed = ClampInt(cfg.durRed, 0, 90, DEFAULT_REQS.durRed)
+    if cfg.badItems ~= nil then
+        out.badItems = (cfg.badItems == true or cfg.badItems == 1 or cfg.badItems == "1")
+    end
+    out.enchMode = ClampInt(cfg.enchMode, 0, 2, DEFAULT_REQS.enchMode)
+    out.reqItemId = ClampInt(cfg.reqItemId, 0, 9999999, DEFAULT_REQS.reqItemId)
+    out.hpPot = ClampInt(cfg.hpPot, 0, 20, DEFAULT_REQS.hpPot)
+    out.mpPot = ClampInt(cfg.mpPot, 0, 20, DEFAULT_REQS.mpPot)
+    out.flaskMode = ClampInt(cfg.flaskMode, 0, 2, DEFAULT_REQS.flaskMode)
+    out.food = ClampInt(cfg.food, 0, 20, DEFAULT_REQS.food)
+    local pt = type(cfg.protType) == "string" and cfg.protType:lower() or DEFAULT_REQS.protType
+    out.protType = VALID_PROT[pt] and pt or "none"
+    out.protCount = ClampInt(cfg.protCount, 0, 10, DEFAULT_REQS.protCount)
+    if out.protType == "none" then
+        out.protCount = 0
+    end
+    return out
+end
+
+local function SerializeRaidReqs(cfg)
+    local n = NormalizeRaidReqs(cfg)
+    return string.format("%d,%d,%d,%d,%d,%d,%d,%d,%s,%d",
+        n.durRed, n.badItems and 1 or 0, n.enchMode, n.reqItemId,
+        n.hpPot, n.mpPot, n.flaskMode, n.food, n.protType, n.protCount)
+end
+
+local function DeserializeRaidReqs(str)
+    if type(str) ~= "string" or str == "" then
+        return nil
+    end
+    local dur, bad, ench, reqId, hp, mp, fl, food, pt, pc = str:match("^(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),([a-z]+),(%d+)$")
+    if not dur then
+        return nil
+    end
+    return NormalizeRaidReqs({
+        durRed = dur,
+        badItems = bad == "1",
+        enchMode = ench,
+        reqItemId = reqId,
+        hpPot = hp,
+        mpPot = mp,
+        flaskMode = fl,
+        food = food,
+        protType = pt,
+        protCount = pc,
+    })
+end
+
+local function IsValidRaidKey(raidKey)
+    return type(raidKey) == "string" and raidKey ~= "" and #raidKey <= 24 and raidKey:match("^[a-z0-9_]+$") ~= nil
+end
+
+local function ApplyRaidReqs(leader, raidKey, t, payloadStr)
+    if type(leader) ~= "string" or leader == "" or #leader > 32 or leader:find("[%c|,;~]")
+        or not IsValidRaidKey(raidKey) or type(t) ~= "number" or t <= 0 then
+        return false
+    end
+    local all = DB().raidReqs
+    if type(all[leader]) ~= "table" then
+        all[leader] = {}
+    end
+    local old = all[leader][raidKey]
+    if type(old) == "table" and (tonumber(old.t) or 0) >= t then
+        return false
+    end
+    if payloadStr == "RESET" then
+        all[leader][raidKey] = { t = t, reset = true }
+    else
+        local cfg = DeserializeRaidReqs(payloadStr)
+        if not cfg then
+            return false
+        end
+        cfg.t = t
+        cfg.reset = nil
+        all[leader][raidKey] = cfg
+    end
+    if type(ns.NotifySyncUpdated) == "function" then
+        ns:NotifySyncUpdated()
+    end
+    return true
+end
+
+function RP.SendRaidReqs(leader, raidKey, rec, channel, target)
+    if type(leader) ~= "string" or leader == "" or not IsValidRaidKey(raidKey) or type(rec) ~= "table" then
+        return
+    end
+    local t = tonumber(rec.t) or 0
+    if t <= 0 then
+        return
+    end
+    local payload = rec.reset and "RESET" or SerializeRaidReqs(rec)
+    Send(table.concat({ "RQ", leader, raidKey, t, payload }, "|"), channel, target)
+end
+
+function RP.GetDefaultRaidReqs()
+    return CopyReqDefaults()
+end
+
+function RP.GetRaidReqs(leader, raidKey)
+    if type(leader) == "string" and leader ~= "" and IsValidRaidKey(raidKey) then
+        local perRaid = DB().raidReqs[leader]
+        local rec = type(perRaid) == "table" and perRaid[raidKey] or nil
+        if type(rec) == "table" and not rec.reset then
+            return NormalizeRaidReqs(rec), true, tonumber(rec.t) or 0
+        end
+    end
+    return CopyReqDefaults(), false, 0
+end
+
+function RP.SetRaidReqs(raidKey, cfg)
+    local own = OwnName()
+    if own == "" or not IsLeader(own) or not IsValidRaidKey(raidKey) then
+        return false
+    end
+    local all = DB().raidReqs
+    if type(all[own]) ~= "table" then
+        all[own] = {}
+    end
+    local old = all[own][raidKey]
+    local t = math.max((type(old) == "table" and tonumber(old.t) or 0) + 1, Now())
+    local norm = NormalizeRaidReqs(cfg)
+    norm.t = t
+    norm.reset = nil
+    all[own][raidKey] = norm
+    RP.SendRaidReqs(own, raidKey, norm, "GUILD")
+    if type(ns.NotifySyncUpdated) == "function" then
+        ns:NotifySyncUpdated()
+    end
+    if RefreshAll then
+        RefreshAll()
+    end
+    return true
+end
+
+function RP.ResetRaidReqs(raidKey)
+    local own = OwnName()
+    if own == "" or not IsLeader(own) or not IsValidRaidKey(raidKey) then
+        return false
+    end
+    local all = DB().raidReqs
+    if type(all[own]) ~= "table" then
+        all[own] = {}
+    end
+    local old = all[own][raidKey]
+    local t = math.max((type(old) == "table" and tonumber(old.t) or 0) + 1, Now())
+    local rec = { t = t, reset = true }
+    all[own][raidKey] = rec
+    RP.SendRaidReqs(own, raidKey, rec, "GUILD")
+    if type(ns.NotifySyncUpdated) == "function" then
+        ns:NotifySyncUpdated()
+    end
+    if RefreshAll then
+        RefreshAll()
+    end
+    return true
+end
+
+function RP.GetRaidReqLeaders()
+    local seen = {}
+    local own = OwnName()
+    if own ~= "" and IsLeader(own) then
+        seen[own] = true
+    end
+    for leader, rec in pairs(DB().teams) do
+        if type(leader) == "string" and leader ~= "" and type(rec) == "table" then
+            local hasMembers = type(rec.m) == "table" and next(rec.m) ~= nil
+            local hasMeta = (type(rec.name) == "string" and rec.name ~= "") or (type(rec.info) == "string" and rec.info ~= "")
+            if hasMembers or hasMeta then
+                seen[leader] = true
+            end
+        end
+    end
+    for leader, perRaid in pairs(DB().raidReqs) do
+        if type(leader) == "string" and leader ~= "" and type(perRaid) == "table" then
+            for _, rec in pairs(perRaid) do
+                if type(rec) == "table" and not rec.reset then
+                    seen[leader] = true
+                    break
+                end
+            end
+        end
+    end
+    local out = {}
+    for leader in pairs(seen) do
+        out[#out + 1] = leader
+    end
+    table.sort(out, function(a, b)
+        return ns:LowerUTF8(a) < ns:LowerUTF8(b)
+    end)
+    return out
+end
+
+function RP.GetTeamLeaderForPlayer(playerName)
+    if type(playerName) ~= "string" or playerName == "" then
+        return nil
+    end
+    local teams = DB().teams
+    local ownRec = teams[playerName]
+    if type(ownRec) == "table" and ((type(ownRec.m) == "table" and next(ownRec.m) ~= nil) or (type(ownRec.name) == "string" and ownRec.name ~= "")) then
+        return playerName
+    end
+    local matches = {}
+    for leader, rec in pairs(teams) do
+        if type(leader) == "string" and leader ~= "" and type(rec) == "table" and type(rec.m) == "table" and rec.m[playerName] then
+            matches[#matches + 1] = leader
+        end
+    end
+    if #matches > 0 then
+        table.sort(matches, function(a, b)
+            return ns:LowerUTF8(a) < ns:LowerUTF8(b)
+        end)
+        return matches[1]
+    end
+    return nil
 end
 
 function RP.SetTeamMeta(teamName, teamInfo)
@@ -1718,10 +1997,18 @@ local function OnMessage(parts, channel, shortSender, fullSender)
             and IsLeader(leader) and (channel == "WHISPER" or from == leader) then
             changed = ApplyTeamMeta(leader, t, parts[5] or "", parts[6] or "")
         end
+    elseif op == "RQ" then
+        local leader = parts[3]
+        local raidKey = parts[4]
+        local t = tonumber(parts[5])
+        if type(leader) == "string" and leader ~= "" and t and t > 0
+            and IsLeader(leader) and (channel == "WHISPER" or from == leader) then
+            changed = ApplyRaidReqs(leader, raidKey, t, parts[6] or "")
+        end
     elseif op == "AW" then
         changed = ApplyArchiveWatermark(parts[3])
     elseif op == "Q" then
-        if from ~= OwnName() and (CountRaids() > 0 or #RP.GetAllTeams() > 0) and (S.lastReply[from] or 0) + 90 < Now() then
+        if from ~= OwnName() and (CountRaids() > 0 or #RP.GetAllTeams() > 0 or next(DB().raidReqs) ~= nil) and (S.lastReply[from] or 0) + 90 < Now() then
             S.lastReply[from] = Now()
             local delay = 2 + math.random() * 10
             local replyTarget = (type(fullSender) == "string" and fullSender ~= "") and fullSender or from
@@ -3130,6 +3417,62 @@ function RP:Init()
     if RP.InitPolls then
         RP.InitPolls()
     end
+end
+
+local function MatchRaidKey(title)
+    if type(title) ~= "string" or title == "" then
+        return nil
+    end
+    local cleanTitle = (ns and type(ns.LowerUTF8) == "function") and ns:LowerUTF8(title) or title:lower()
+    for _, def in ipairs(ns.Raids and ns.Raids.list or {}) do
+        local deLow = def.de and ((ns and type(ns.LowerUTF8) == "function") and ns:LowerUTF8(def.de) or def.de:lower()) or nil
+        local enLow = def.name and ((ns and type(ns.LowerUTF8) == "function") and ns:LowerUTF8(def.name) or def.name:lower()) or nil
+        if (deLow and (cleanTitle == deLow or cleanTitle:find(deLow, 1, true)))
+            or (enLow and (cleanTitle == enLow or cleanTitle:find(enLow, 1, true))) then
+            return def.key
+        end
+    end
+    return nil
+end
+
+local function FindConfirmedRaid(windowSec, graceAfterSec)
+    local own = OwnName()
+    if own == "" then
+        return nil
+    end
+    local now = Now()
+    windowSec = tonumber(windowSec) or 1800
+    graceAfterSec = tonumber(graceAfterSec) or 600
+    local best = nil
+    for _, raid in pairs(Raids()) do
+        if raid.st == "A" and KindOf(raid) == "R" and type(raid.ts) == "number"
+            and raid.ts >= now - graceAfterSec and raid.ts <= now + windowSec then
+            if StatusOf(raid, own) == "Y" then
+                local br = BuildRoster(raid)
+                if br and br.placed and br.placed[own] ~= nil then
+                    if not best or raid.ts < best.ts then
+                        best = {
+                            id = raid.id,
+                            title = raid.title,
+                            raidKey = MatchRaidKey(raid.title),
+                            ts = raid.ts,
+                            minutesLeft = math.max(0, math.floor((raid.ts - now) / 60 + 0.5)),
+                            leader = (type(raid.by) == "string" and raid.by ~= "") and raid.by or nil,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+function RP.GetUpcomingConfirmedRaid(windowSec, graceAfterSec)
+    return FindConfirmedRaid(windowSec or 1800, graceAfterSec or 600)
+end
+
+function RP.GetNextConfirmedRaid(maxHorizonSec)
+    return FindConfirmedRaid(maxHorizonSec or (7 * 86400), 600)
 end
 
 -- ---------------------------------------------------------------------------------------------

@@ -31,6 +31,7 @@ lua\BiS_Score.lua
 lua\Keys.lua
 lua\Chronicle.lua
 lua\RaidLead.lua
+lua\RaidCheck.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
@@ -41,7 +42,9 @@ Modules\BiS.lua
 Modules\GroupFinder.lua
 Modules\GroupFinderWindow.lua
 Modules\Planner_Core.lua
+Modules\RaidCheck_UI.lua
 Modules\Planner_UI.lua
+Modules\Planner_Reqs.lua
 Modules\Planner_Teams.lua
 Modules\Planner_Polls.lua
 Modules\RecipeBook.lua

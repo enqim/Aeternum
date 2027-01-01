@@ -468,6 +468,9 @@ local function OnShow()
     if type(w) == "number" and w > 100 then
         currentWidth = w
     end
+    if ns.Chronicle and type(ns.Chronicle.QueryGuildJoinLog) == "function" then
+        ns.Chronicle:QueryGuildJoinLog(false)
+    end
     Refresh()
 end
 

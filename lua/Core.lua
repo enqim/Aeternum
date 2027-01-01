@@ -22,9 +22,9 @@ end
 
 -- Die letzten drei Release-Kurzinfos (neueste zuerst; Text = GitHub-Commit-Nachricht).
 ns.CHANGELOG = {
+    { version = "v1.10.4", text = "Pre-Raid-Check für Spieler, Raid-Anforderungen pro Raid-Lead, kleinere Chronik-Verbesserungen" },
     { version = "v1.10.3", text = "Hotfix: Schnell-Zielmarkierungen im Raid-Lead entfernt, Addon-Versionsbox ergänzt" },
     { version = "v1.10.2", text = "Raid-Leiter-Toolkit inkl. Raid-Lead-Button und Sandbox (/aet rltest)" },
-    { version = "v1.10.1", text = "Statistik-Filter, Raid-Kader-Regel, Schlossknacker-Liste und Chronik-Fixes" },
 }
 
 function ns:GetFilter(group, key, defaultValue)
@@ -426,6 +426,11 @@ function ns:ResetUISettings()
     AeternumDB.lfgWinPos = nil
     AeternumDB.lfgWinCollapsed = nil
     AeternumDB.lfgWinOpen = nil
+    if type(AeternumDB.raidCheck) == "table" then
+        AeternumDB.raidCheck.autoButton = true
+        AeternumDB.raidCheck.buttonPos = nil
+        AeternumDB.raidCheck.panelPos = nil
+    end
     AeternumDB.point = nil
     AeternumDB.size = nil
     AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
@@ -475,6 +480,10 @@ local function RegisterSlashCommands()
                 AeternumDB.raidLead.panelPos = nil
                 AeternumDB.raidLead.cdPos = nil
             end
+            if type(AeternumDB.raidCheck) == "table" then
+                AeternumDB.raidCheck.buttonPos = nil
+                AeternumDB.raidCheck.panelPos = nil
+            end
 
             if ns.UI then
                 if type(ns.UI.ResetPosition) == "function" then
@@ -486,6 +495,9 @@ local function RegisterSlashCommands()
             end
             if ns.RaidLeadUI and type(ns.RaidLeadUI.ResetPositions) == "function" then
                 ns.RaidLeadUI:ResetPositions()
+            end
+            if ns.RaidCheckUI and type(ns.RaidCheckUI.ResetPositions) == "function" then
+                ns.RaidCheckUI:ResetPositions()
             end
 
             if DEFAULT_CHAT_FRAME then
@@ -539,9 +551,17 @@ local function RegisterSlashCommands()
             if ns.RaidLead and type(ns.RaidLead.ToggleSandbox) == "function" then
                 ns.RaidLead:ToggleSandbox()
             end
+        elseif cmd == "rc" then
+            if ns.RaidCheckUI and type(ns.RaidCheckUI.TogglePopup) == "function" then
+                ns.RaidCheckUI:TogglePopup()
+            end
+        elseif cmd == "rctest" then
+            if ns.RaidCheck and type(ns.RaidCheck.ToggleTestMode) == "function" then
+                ns.RaidCheck:ToggleTestMode()
+            end
         else
             if DEFAULT_CHAT_FRAME then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster) | /aet reset | /aet syncdiscord | /aet chronik [Text] | /aet rl | /aet rltest")
+                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster) | /aet reset | /aet syncdiscord | /aet chronik [Text] | /aet rl | /aet rltest | /aet rc | /aet rctest")
             end
         end
     end
@@ -590,6 +610,9 @@ function ns:Init()
     if self.RaidLead and type(self.RaidLead.Init) == "function" then
         self.RaidLead:Init()
     end
+    if self.RaidCheck and type(self.RaidCheck.Init) == "function" then
+        self.RaidCheck:Init()
+    end
     if self.ZoneMembers and type(self.ZoneMembers.Init) == "function" then
         self.ZoneMembers:Init()
     end
@@ -612,6 +635,9 @@ function ns:Init()
     end
     if self.RaidLeadUI and type(self.RaidLeadUI.Init) == "function" then
         self.RaidLeadUI:Init()
+    end
+    if self.RaidCheckUI and type(self.RaidCheckUI.Init) == "function" then
+        self.RaidCheckUI:Init()
     end
 
     RegisterSlashCommands()
